@@ -1,0 +1,370 @@
+import unittest
+
+from scripts.nba_projection import (
+    MAX_PLAYERS_PER_TEAM,
+    STAT_THRESHOLDS,
+    _tier_for,
+    apply_guardrails,
+    build_parlay_tickets,
+    project_player_prop,
+)
+
+
+def _history(points, minutes=30):
+    return [
+        {
+            "game_id": str(index),
+            "game_date": f"2026-01-{index + 1:02d}",
+            "game_status": "completed",
+            "stats": {
+                "points": value,
+                "rebounds": 5,
+                "assists": 4,
+                "threes": 2,
+            },
+            "minutes": minutes,
+        }
+        for index, value in enumerate(points)
+    ]
+
+
+def _target(**changes):
+    target = {
+        "game_id": "game-1",
+        "game_status": "scheduled",
+        "team_pace": 100,
+        "opponent_pace": 100,
+        "league_pace": 100,
+        "defensive_allowance": {
+            "points": 20,
+            "rebounds": 5,
+            "assists": 4,
+            "threes": 2,
+        },
+        "league_defensive_allowance": {
+            "points": 20,
+            "rebounds": 5,
+            "assists": 4,
+            "threes": 2,
+        },
+        "defensive_allowance_available": {
+            "points": True,
+            "rebounds": True,
+            "assists": True,
+            "threes": True,
+        },
+        "is_home": False,
+        "matchup_data_complete": True,
+    }
+    target.update(changes)
+    return target
+
+
+def _player(name="Player One", player_id="p1", team_id="t1", status="available"):
+    return {
+        "player": name,
+        "player_id": player_id,
+        "team_id": team_id,
+        "team": team_id,
+        "injury_status": status,
+    }
+
+
+def _offer(line, odds=-135, market="player_points", alternate=False, **changes):
+    offer = {
+        "event_id": "event-1",
+        "game_id": "game-1",
+        "player": "Player One",
+        "player_id": "p1",
+        "market": market,
+        "line": line,
+        "odds": odds,
+        "side": "over",
+        "bookmaker": "FanDuel",
+        "game_status": "scheduled",
+        "locked": False,
+        "is_alternate": alternate,
+    }
+    offer.update(changes)
+    return offer
+
+
+class ProjectionTests(unittest.TestCase):
+    def test_baseline_is_60_percent_season_and_40_percent_last_seven(self):
+        rows = _history([10, 10, 10, 20, 20, 20, 20, 20, 20, 20])
+        projection = project_player_prop(
+            _player(),
+            "player_points",
+            rows,
+            _target(),
+            line=10.5,
+            odds_offers=[_offer(10.5)],
+        )
+        # Season average 17, last-seven average 20: 0.6*17 + 0.4*20.
+        self.assertAlmostEqual(projection.projected_value, 18.2)
+        self.assertEqual(projection.sample_size, 10)
+        self.assertEqual(projection.tier, "TOP PRIORITY")
+
+    def test_last_seven_uses_available_games_without_minimum_seven(self):
+        projection = project_player_prop(
+            _player(),
+            "points",
+            _history([18, 19, 20]),
+            _target(),
+            line=10.5,
+            odds_offers=[_offer(10.5)],
+        )
+        self.assertTrue(projection.eligible)
+        self.assertEqual(projection.sample_size, 3)
+        self.assertAlmostEqual(projection.projected_value, 19.0)
+
+    def test_main_and_alternate_price_limits_and_best_cushion(self):
+        rows = _history([20] * 8)
+        offers = [
+            _offer(15.5, odds=-135),
+            _offer(
+                14.5,
+                odds=-185,
+                market="player_points_alternate",
+                alternate=True,
+            ),
+            _offer(13.5, odds=-186, market="player_points_alternate", alternate=True),
+            _offer(12.5, odds=-120, bookmaker="OtherBook"),
+        ]
+        projection = project_player_prop(
+            _player(),
+            "points",
+            rows,
+            _target(),
+            line=15.5,
+            odds_offers=offers,
+        )
+        self.assertEqual(projection.line, 14.5)
+        self.assertEqual(projection.odds, -185)
+        self.assertTrue(projection.eligible)
+
+    def test_high_cushion_is_not_rejected_by_negative_raw_unit_ev(self):
+        rows = _history([0, 0, 0, 0, 0, 0, 100, 100])
+        projection = project_player_prop(
+            _player(),
+            "points",
+            rows,
+            _target(),
+            line=20.5,
+            odds_offers=[_offer(20.5, odds=-135)],
+        )
+        self.assertGreaterEqual(projection.cushion, 4.5)
+        self.assertLess(projection.raw_unit_edge, 0)
+        self.assertTrue(projection.eligible)
+
+    def test_exact_cushion_boundary_is_inclusive(self):
+        for market, (minimum_line, strong, top) in STAT_THRESHOLDS.items():
+            self.assertEqual(_tier_for(market, strong - 1e-13), "STRONG LEAN")
+            self.assertEqual(_tier_for(market, top - 1e-13), "TOP PRIORITY")
+            self.assertIsNone(_tier_for(market, strong - 1e-5))
+            self.assertGreaterEqual(minimum_line, 0)
+
+    def test_minimum_line_and_24_minute_boundaries_are_inclusive(self):
+        rows = _history([20] * 8, minutes=24)
+        accepted = project_player_prop(
+            _player(),
+            "points",
+            rows,
+            _target(),
+            line=10.5,
+            odds_offers=[_offer(10.5, odds=-135)],
+        )
+        below_line = project_player_prop(
+            _player(),
+            "points",
+            rows,
+            _target(),
+            line=10.49,
+            odds_offers=[_offer(10.49, odds=-135)],
+        )
+        self.assertTrue(accepted.eligible)
+        self.assertNotIn("LOW_MINUTES", accepted.reasons)
+        self.assertTrue(apply_guardrails(accepted).passed)
+        self.assertIn("LINE_BELOW_MINIMUM", below_line.reasons)
+
+    def test_stat_specific_lines_and_priority_cushions(self):
+        examples = {
+            "points": (10.5, 4.5, 15.0),
+            "rebounds": (4.5, 2.0, 6.5),
+            "assists": (3.5, 1.8, 5.3),
+            "threes": (1.5, 1.0, 2.5),
+        }
+        for market, (line, cushion, stat_value) in examples.items():
+            with self.subTest(market=market):
+                rows = [
+                    {
+                        "game_date": f"2026-01-{index + 1:02d}",
+                        "game_status": "completed",
+                        "stats": {market: stat_value},
+                        "minutes": 30,
+                    }
+                    for index in range(8)
+                ]
+                offer = _offer(line, market=f"player_{market}")
+                projection = project_player_prop(
+                    _player(),
+                    f"player_{market}",
+                    rows,
+                    _target(),
+                    line=line,
+                    odds_offers=[offer],
+                )
+                self.assertTrue(projection.eligible)
+                self.assertAlmostEqual(projection.cushion, cushion)
+                self.assertEqual(projection.tier, "TOP PRIORITY")
+
+    def test_main_price_worse_than_minus_135_is_rejected(self):
+        projection = project_player_prop(
+            _player(),
+            "points",
+            _history([20] * 8),
+            _target(),
+            line=10.5,
+            odds_offers=[_offer(10.5, odds=-136)],
+        )
+        self.assertFalse(projection.eligible)
+        self.assertIn("ODDS_UNAVAILABLE", projection.reasons)
+
+    def test_minutes_injury_lock_and_missing_matchup_fail_closed(self):
+        rows = _history([20] * 8, minutes=23.99)
+        kwargs = dict(
+            market="points",
+            history=rows,
+            target=_target(),
+            line=10.5,
+            odds_offers=[_offer(10.5)],
+        )
+        low_minutes = project_player_prop(_player(), **kwargs)
+        self.assertIn("LOW_MINUTES", low_minutes.reasons)
+        self.assertFalse(apply_guardrails(low_minutes).passed)
+
+        out = project_player_prop(_player(status="out"), **kwargs)
+        doubtful = project_player_prop(_player(status="doubtful"), **kwargs)
+        questionable = project_player_prop(_player(status="questionable"), **kwargs)
+        self.assertIn("INJURY_OUT", out.reasons)
+        self.assertIn("INJURY_OUT", doubtful.reasons)
+        self.assertNotIn("INJURY_OUT", questionable.reasons)
+
+        locked = project_player_prop(
+            _player(),
+            "points",
+            _history([20] * 8),
+            _target(game_status="started"),
+            line=10.5,
+            odds_offers=[_offer(10.5)],
+        )
+        self.assertIn("GAME_LOCK", locked.reasons)
+
+        missing_context = project_player_prop(
+            _player(),
+            "points",
+            _history([20] * 8),
+            _target(team_pace=None, defensive_allowance=None),
+            line=10.5,
+            odds_offers=[_offer(10.5)],
+        )
+        self.assertFalse(missing_context.eligible)
+        self.assertIn("PACE_UNAVAILABLE", missing_context.reasons)
+        self.assertIn("DEFENSIVE_ALLOWANCE_UNAVAILABLE", missing_context.reasons)
+
+
+class ParlayTests(unittest.TestCase):
+    def _leg(self, name, tier, cushion, team, player_id=None):
+        return {
+            "player": name,
+            "player_id": player_id,
+            "team": team,
+            "tier": tier,
+            "cushion": cushion,
+            "raw_unit_edge": -0.5,
+            "eligible": True,
+            "side": "over",
+        }
+
+    def test_top_priority_wins_duplicate_player_and_tickets_are_disjoint(self):
+        legs = [
+            self._leg("A One", "STRONG LEAN", 4.0, "A", "a1"),
+            self._leg("A-One", "TOP PRIORITY", 1.0, "A", "a1"),
+        ]
+        legs.extend(
+            self._leg(f"Player {index}", "TOP PRIORITY", 1.0, f"T{index % 5}", f"p{index}")
+            for index in range(2, 11)
+        )
+        tickets = build_parlay_tickets(legs, tickets=3, min_size=3, max_size=3)
+        self.assertEqual(len(tickets), 3)
+        all_players = []
+        for ticket in tickets:
+            self.assertEqual(ticket.size, 3)
+            self.assertTrue(all(leg["tier"] == "TOP PRIORITY" for leg in ticket.legs))
+            team_counts = {}
+            for leg in ticket.legs:
+                team_counts[leg["team"]] = team_counts.get(leg["team"], 0) + 1
+                all_players.append(leg["player_id"])
+            self.assertLessEqual(max(team_counts.values()), MAX_PLAYERS_PER_TEAM)
+        self.assertEqual(len(all_players), len(set(all_players)))
+
+    def test_strong_leans_fill_only_when_fewer_than_three_tops_exist(self):
+        top_and_strong = [
+            self._leg(f"Top {index}", "TOP PRIORITY", 5 - index, f"T{index}", f"t{index}")
+            for index in range(2)
+        ]
+        top_and_strong.extend(
+            self._leg(f"Strong {index}", "STRONG LEAN", 3.0, f"S{index}", f"s{index}")
+            for index in range(3)
+        )
+        tickets = build_parlay_tickets(top_and_strong, tickets=1)
+        self.assertEqual(len(tickets), 1)
+        self.assertEqual(tickets[0].size, 5)
+        self.assertEqual(
+            sum(leg["tier"] == "STRONG LEAN" for leg in tickets[0].legs), 3
+        )
+
+        three_top = [
+            self._leg(f"Top {index}", "TOP PRIORITY", 5 - index, f"T{index}", f"t{index}")
+            for index in range(3)
+        ]
+        three_top.append(self._leg("Strong", "STRONG LEAN", 3.0, "S", "s"))
+        ticket = build_parlay_tickets(three_top, tickets=1)[0]
+        self.assertEqual(ticket.size, 3)
+        self.assertTrue(all(leg["tier"] == "TOP PRIORITY" for leg in ticket.legs))
+
+    def test_missing_identity_and_team_cap_fail_closed(self):
+        missing = [
+            self._leg("No team", "TOP PRIORITY", 5, "", "p1"),
+            self._leg("", "TOP PRIORITY", 5, "T", ""),
+            self._leg("Also no team", "TOP PRIORITY", 5, None, "p3"),
+        ]
+        self.assertEqual(build_parlay_tickets(missing), ())
+
+        same_team = [
+            self._leg(f"Player {index}", "TOP PRIORITY", 5, "T", f"p{index}")
+            for index in range(3)
+        ]
+        self.assertEqual(build_parlay_tickets(same_team), ())
+
+    def test_no_weak_legs_are_used(self):
+        legs = [
+            self._leg(f"Player {index}", "TOP PRIORITY", 5, f"T{index}", f"p{index}")
+            for index in range(2)
+        ]
+        legs.append(self._leg("Weak", "WEAK", 100, "T3", "weak"))
+        self.assertEqual(build_parlay_tickets(legs), ())
+
+    def test_missing_odds_player_ids_deduplicate_normalized_names(self):
+        legs = [
+            self._leg("A. Player", "TOP PRIORITY", 5, "T1", "stats-id-1"),
+            self._leg("A Player", "TOP PRIORITY", 4, "T2", "stats-id-2"),
+            self._leg("B Player", "TOP PRIORITY", 3, "T3", "stats-id-3"),
+        ]
+        for leg in legs:
+            leg["best_offer"] = {"bookmaker": "FanDuel"}
+        self.assertEqual(build_parlay_tickets(legs), ())
+
+
+if __name__ == "__main__":
+    unittest.main()
