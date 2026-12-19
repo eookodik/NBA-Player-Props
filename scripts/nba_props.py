@@ -68,10 +68,15 @@ def _read_log() -> list[dict[str, str]]:
     with LOG_PATH.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         required = {"game_id", "game_date", "player", "market", "result"}
-        if not reader.fieldnames or not required.issubset(reader.fieldnames):
+        if (
+            not reader.fieldnames
+            or not required.issubset(reader.fieldnames)
+            or not set(reader.fieldnames).issubset(nba_reporting.CSV_FIELDS)
+            or len(reader.fieldnames) != len(set(reader.fieldnames))
+        ):
             raise PipelineError("Invalid prediction log header")
         rows = list(reader)
-    if any(not row.get("game_id") or not row.get("player") or not row.get("market") for row in rows):
+    if any(None in row or not row.get("game_id") or not row.get("player") or not row.get("market") for row in rows):
         raise PipelineError("Invalid prediction log row")
     return rows
 
@@ -208,6 +213,14 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
         if len(matches) != 1:
             continue
         player, history = matches[0]
+        player = dict(player)
+        team = next(
+            (team for team in teams if str(team.get("team_id")) == str(player["team_id"])),
+            {},
+        )
+        player["team"] = team.get("abbreviation") or team.get("name") or player.get("team")
+        if not player["team"]:
+            continue
         context = (data.get("matchup_context") or {}).get(game_id, {})
         context = context.get(str(player["team_id"]), {}) if isinstance(context, Mapping) else {}
         if not isinstance(context, Mapping):
@@ -335,13 +348,17 @@ def main() -> int:
         ]
         if critical_errors:
             raise PipelineError("Schedule, odds, or logged-game acquisition failed")
-        if data.get("odds_events"):
+        if data.get("odds_events") and not data.get("event_odds") and any(
+            str(error).startswith("event_odds:") for error in errors
+        ):
+            raise PipelineError("Event odds are unavailable")
+        if data.get("odds_offers"):
             if data.get("season_schedule_status") != "success":
                 raise PipelineError("Season schedule is unavailable")
+            if data.get("season_boxscores_status") != "success":
+                raise PipelineError("Season matchup samples are incomplete")
             if data.get("injuries") is None or any(str(error).startswith("injuries:") for error in errors):
                 raise PipelineError("Injury data is unavailable")
-            if not data.get("event_odds") and any(str(error).startswith("event_odds:") for error in errors):
-                raise PipelineError("Event odds are unavailable")
             if not data.get("team_stats") and any(str(error).startswith("team_stats:") for error in errors):
                 raise PipelineError("Team statistics are unavailable")
             if data.get("player_history_status") == "unavailable" and any(

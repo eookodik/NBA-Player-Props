@@ -791,6 +791,55 @@ def _parlay_leg_mapping(leg: Any) -> dict[str, Any]:
     return _normalise_prediction(row)
 
 
+def _audit_report_rows(audit_rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse high-volume ESPN fetches while retaining each live odds request."""
+    espn: list[Mapping[str, Any]] = []
+    odds: list[Mapping[str, Any]] = []
+    other: list[Mapping[str, Any]] = []
+    for row in audit_rows:
+        source = _key(row.get("source", row.get("provider")))
+        if "espn" in source:
+            espn.append(row)
+        elif "odds" in source:
+            odds.append(row)
+        else:
+            other.append(row)
+
+    summary: list[dict[str, Any]] = []
+    if espn:
+        succeeded = failed = unknown = records = 0
+        latest: Mapping[str, Any] | None = None
+        for row in espn:
+            status = _text(row.get("status", row.get("outcome"))).casefold()
+            status_code = _numeric(status.removeprefix("http_"))
+            if status in {"ok", "success"} or (status_code is not None and 200 <= status_code < 300):
+                succeeded += 1
+            elif status in {"error", "failed", "unavailable"} or (
+                status_code is not None and status_code >= 400
+            ):
+                failed += 1
+            else:
+                unknown += 1
+            records += int(_numeric(row.get("records", row.get("count"))) or 0)
+            if latest is None or _text(row.get("timestamp")) > _text(latest.get("timestamp")):
+                latest = row
+        outcome = f"{succeeded} succeeded · {failed} failed"
+        if unknown:
+            outcome += f" · {unknown} unknown"
+        summary.append(
+            {
+                "source": f"ESPN ({len(espn)} requests)",
+                "endpoint": "ESPN requests (aggregated)",
+                "status": outcome,
+                "records": records,
+                "timestamp": latest.get("timestamp") if latest else "",
+            }
+        )
+    summary.extend(dict(row) for row in odds)
+    summary.extend(dict(row) for row in other)
+    return summary
+
+
 def generate_markdown_report(
     predictions: Any,
     *,
@@ -888,7 +937,7 @@ def generate_markdown_report(
         lines.append("No plays available.")
     lines.append("")
 
-    audit_rows = _records(api_audit)
+    audit_rows = _audit_report_rows(_records(api_audit))
     lines.extend(["## Live Odds & API Credit Audit", ""])
     if not audit_rows:
         lines.extend(["No odds requests have been made.", ""])

@@ -142,7 +142,17 @@ class ReportingTests(unittest.TestCase):
             generated_at=generated,
             api_audit=[
                 {
-                    "source": "Odds API",
+                    "source": "espn",
+                    "endpoint": f"https://site.api.espn.com/summary?event={number}",
+                    "status": status,
+                    "records": 1,
+                    "timestamp": "2026-12-19T23:00:00+00:00",
+                }
+                for number, status in ((1, 200), (2, "error"), (3, 500))
+            ]
+            + [
+                {
+                    "source": "odds_api",
                     "endpoint": "https://api.example.test/odds?apiKey=secret-value",
                     "status": "ok",
                     "records": 2,
@@ -160,6 +170,9 @@ class ReportingTests(unittest.TestCase):
         self.assertIn("Adaptive Zero-Overlap Prop Parlays", report)
         self.assertNotIn("secret-value", report)
         self.assertIn("Credits remaining", report)
+        self.assertIn("ESPN (3 requests)", report)
+        self.assertIn("1 succeeded · 2 failed", report)
+        self.assertNotIn("event=1", report)
 
 
 if __name__ == "__main__":

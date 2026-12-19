@@ -22,6 +22,7 @@ import os
 import sqlite3
 import time
 import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import urllib.error
 import urllib.parse
@@ -294,7 +295,8 @@ def _cache_path() -> Path:
 
 def _is_cacheable_espn(url: str) -> bool:
     parsed = urllib.parse.urlsplit(url)
-    if "espn.com" not in parsed.netloc:
+    hostname = (parsed.hostname or "").lower()
+    if hostname != "espn.com" and not hostname.endswith(".espn.com"):
         return False
     return (
         "/gamelog" in parsed.path
@@ -357,6 +359,8 @@ def _record_audit(
     audit = _REQUEST_AUDIT.get()
     if audit is None:
         return
+    hostname = (urllib.parse.urlsplit(url).hostname or "").lower()
+    odds_host = hostname == "the-odds-api.com" or hostname.endswith(".the-odds-api.com")
     header_values = {str(key).lower(): value for key, value in (headers or {}).items()}
     if isinstance(payload, list):
         record_count = len(payload)
@@ -366,10 +370,8 @@ def _record_audit(
         record_count = 0
     audit.append(
         {
-            "source": "odds_api" if "the-odds-api.com" in url else "espn",
-            "endpoint": urllib.parse.urlunsplit(
-                (*urllib.parse.urlsplit(url)[:3], "", "")
-            ),
+            "source": "odds_api" if odds_host else "espn",
+            "endpoint": urllib.parse.urlsplit(url).path,
             "status": status,
             "records": record_count,
             "response_type": "list" if isinstance(payload, list) else (
@@ -465,12 +467,14 @@ def fetch_season_schedule(
         return {"events": []}
     events: dict[str, dict[str, Any]] = {}
     complete = True
+    succeeded = 0
     cursor = start_date
     while cursor <= end_date:
         chunk_end = min(cursor + timedelta(days=30), end_date)
         params = {
             "dates": f"{cursor:%Y%m%d}-{chunk_end:%Y%m%d}",
             "limit": "1000",
+            "seasontype": "2",
         }
         urls = _espn_urls("scoreboard", params)
         urls.append(
@@ -479,13 +483,18 @@ def fetch_season_schedule(
         )
         response = _get_json(urls, timeout=timeout, fetcher=fetcher)
         if isinstance(response, Mapping):
+            succeeded += 1
             for event in response.get("events", []) or []:
                 if isinstance(event, dict) and event.get("id") is not None:
                     events[str(event["id"])] = event
         else:
             complete = False
         cursor = chunk_end + timedelta(days=1)
-    return {"events": list(events.values())} if complete else None
+    if complete:
+        return {"events": list(events.values()), "_complete": True}
+    if succeeded:
+        return {"events": list(events.values()), "_complete": False}
+    return None
 
 
 def fetch_boxscore(
@@ -675,6 +684,37 @@ def _game_is_completed(event: Mapping[str, Any]) -> bool:
         else ""
     )
     return state in {"post", "final"} or "final" in name or "final" in description
+
+
+def _is_regular_season_event(event: Mapping[str, Any]) -> bool:
+    event_season = event.get("season") or {}
+    season_type = event.get("seasonType")
+    if season_type is None and isinstance(event_season, Mapping):
+        season_type = event_season.get("type")
+    if isinstance(season_type, Mapping):
+        season_type = season_type.get("id") or season_type.get("type")
+    if season_type is not None:
+        try:
+            if int(season_type) != 2:
+                return False
+        except (TypeError, ValueError):
+            pass
+    labels = " ".join(
+        str(value)
+        for value in (event.get("name"), event.get("shortName"), event.get("description"))
+    ).casefold()
+    return not any(
+        phrase in labels
+        for phrase in (
+            "all-star",
+            "all star",
+            "preseason",
+            "exhibition",
+            "nba cup championship",
+            "in-season tournament championship",
+            "in season tournament championship",
+        )
+    )
 
 
 def _game_has_started(event: Mapping[str, Any]) -> bool:
@@ -948,6 +988,8 @@ def _normalize_gamelog(
                     for key, raw in items:
                         stats.update(_stat_entries(key, raw))
                     stats = _canonicalize_stats(stats)
+                    if not stats or stats.get("minutes") == 0:
+                        return
                     game_id = str(game_id_value)
                     records[game_id] = {
                         "game_id": game_id,
@@ -978,10 +1020,15 @@ def _normalize_gamelog(
 
 def _player_history(records: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     grouped: dict[str, list[dict[str, Any]]] = {}
+    seen: set[tuple[str, str]] = set()
     for record in records:
         player_id = record.get("player_id")
         if player_id is None:
             continue
+        key = (str(record.get("game_id")), str(player_id))
+        if key in seen:
+            continue
+        seen.add(key)
         grouped.setdefault(str(player_id), []).append(dict(record))
     result: dict[str, dict[str, Any]] = {}
     for player_id, games in grouped.items():
@@ -1012,6 +1059,97 @@ def _player_history(records: Iterable[Mapping[str, Any]]) -> dict[str, dict[str,
 
 def _odds_api_key(api_key: str | None) -> str | None:
     return api_key or os.environ.get("ODDS_API_KEY")
+
+
+def _odds_events_request_failed(audit: Iterable[Mapping[str, Any]]) -> bool:
+    event_requests = [
+        row
+        for row in audit
+        if row.get("source") == "odds_api"
+        and str(row.get("endpoint", "")).endswith("/events")
+    ]
+    if not event_requests:
+        return False
+    successful = [
+        row for row in event_requests if row.get("status") in {200, "200", "cached"}
+    ]
+    return not successful or any(row.get("response_type") != "list" for row in successful)
+
+
+def _season_boxscore_samples(
+    events: Mapping[str, Mapping[str, Any]],
+    games_by_id: Mapping[str, Mapping[str, Any]],
+    existing: Mapping[str, Any],
+    *,
+    timeout: float,
+    fetcher: JsonFetcher | None,
+) -> tuple[dict[str, list[dict[str, Any]]], int, list[str]]:
+    completed = [
+        (game_id, event)
+        for game_id, event in events.items()
+        if _game_is_completed(event) and _is_regular_season_event(event)
+    ]
+    team_events: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
+    for game_id, event in completed:
+        game = _normalize_games({"events": [event]})
+        if not game:
+            continue
+        for side in ("home_team", "away_team"):
+            team = game[0].get(side)
+            if team and team.get("team_id"):
+                team_events.setdefault(team["team_id"], []).append((game_id, event))
+    selected_ids: set[str] = set()
+    for team_games in team_events.values():
+        team_games.sort(
+            key=lambda item: (
+                _event_local_datetime(item[1]).date()
+                if _event_local_datetime(item[1])
+                else date.min,
+                item[0],
+            )
+        )
+        count = min(7, len(team_games))
+        if count == 0:
+            continue
+        # Spread a bounded sample across the season to avoid loading every
+        # league boxscore on every invocation; use even one available game.
+        indices = {
+            round(index * (len(team_games) - 1) / max(1, count - 1))
+            for index in range(count)
+        }
+        selected_ids.update(team_games[index][0] for index in indices)
+    selected = [(game_id, event) for game_id, event in completed if game_id in selected_ids]
+
+    def retrieve(pair: tuple[str, Mapping[str, Any]]) -> tuple[str, Any]:
+        game_id, _ = pair
+        summary = existing.get(game_id)
+        if summary is None:
+            summary = fetch_boxscore(
+                game_id,
+                historical=True,
+                timeout=timeout,
+                fetcher=fetcher,
+            )
+        return game_id, summary
+
+    results: list[tuple[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        results.extend(executor.map(retrieve, selected))
+    samples: dict[str, list[dict[str, Any]]] = {}
+    failures: list[str] = []
+    for game_id, summary in results:
+        if not isinstance(summary, Mapping) or not _summary_is_final(summary):
+            failures.append(game_id)
+            continue
+        game = games_by_id.get(game_id)
+        if game is None:
+            game = _game_from_summary(summary, game_id)
+        if game is None:
+            failures.append(game_id)
+            continue
+        for team_id, values in _boxscore_team_game_metrics(summary, game).items():
+            samples.setdefault(team_id, []).append(values)
+    return samples, len(results) - len(failures), failures
 
 
 _DEFENSIVE_ALIASES = {
@@ -1191,7 +1329,6 @@ def fetch_event_odds(
             "bookmakers": "fanduel",
             "markets": ",".join(markets),
             "oddsFormat": "american",
-            "dateFormat": "iso",
         }
     )
     event = urllib.parse.quote(str(event_id), safe="")
@@ -1232,16 +1369,22 @@ def acquire_nba_data(
         timeout=timeout,
         fetcher=fetcher,
     )
-    historical_games = [
-        game
-        for game in _normalize_games(historical_schedule)
-        if game["game_date"] < day.isoformat()
-    ] if historical_schedule is not None else []
+    historical_schedule_complete = bool(
+        historical_schedule and historical_schedule.get("_complete", True)
+    )
     historical_events = {
         str(event.get("id")): event
         for event in (historical_schedule or {}).get("events", [])
         if isinstance(event, Mapping) and event.get("id") is not None
-    }
+    } if historical_schedule_complete else {}
+    historical_games = [
+        game
+        for game in _normalize_games(historical_schedule)
+        if game["game_date"] < day.isoformat()
+        and (event := historical_events.get(str(game.get("game_id")))) is not None
+        and _game_is_completed(event)
+        and _is_regular_season_event(event)
+    ] if historical_schedule_complete else []
     odds_events = fetch_odds_events(day, api_key=api_key, timeout=timeout, fetcher=fetcher)
     event_odds: dict[str, Any] = {}
     odds_offers: list[dict[str, Any]] = []
@@ -1267,19 +1410,8 @@ def acquire_nba_data(
                 game_id=_matched_game_id(event, games),
             )
         )
-    odds_event_audit = [
-        row
-        for row in audit
-        if row.get("source") == "odds_api" and str(row.get("endpoint", "")).endswith("/events")
-    ]
-    odds_request_failed = bool(odds_event_audit) and (
-        not any(row.get("status") in {200, "200", "cached"} for row in odds_event_audit)
-        or any(
-            row.get("status") in {200, "200"} and row.get("response_type") == "object"
-            for row in odds_event_audit
-        )
-    )
-    if not _odds_api_key(api_key):
+    odds_request_failed = _odds_events_request_failed(audit)
+    if day >= datetime.now(NEW_YORK).date() and not _odds_api_key(api_key):
         errors.append("odds_events:missing_api_key")
     elif odds_request_failed:
         errors.append("odds_events:unavailable")
@@ -1288,6 +1420,8 @@ def acquire_nba_data(
         errors.append("schedule:unavailable")
     if historical_schedule is None:
         errors.append("season_schedule:unavailable")
+    elif not historical_schedule_complete:
+        errors.append("season_schedule:partial")
 
     next_upcoming_date: str | None
     if games:
@@ -1335,6 +1469,7 @@ def acquire_nba_data(
         and (_event_local_datetime(event) is not None)
         and _event_local_datetime(event).date() == day - timedelta(days=1)
         and _game_is_completed(event)
+        and _is_regular_season_event(event)
     }
     requested_history_ids = prior_day_ids | {str(game_id) for game_id in logged_game_ids}
     historical_games_by_id = {
@@ -1344,7 +1479,13 @@ def acquire_nba_data(
     for game_id in sorted(requested_history_ids):
         if game_id in boxscores:
             continue
-        summary = fetch_boxscore(game_id, timeout=timeout, fetcher=fetcher)
+        scheduled_event = historical_events.get(game_id)
+        summary = fetch_boxscore(
+            game_id,
+            historical=bool(scheduled_event and _game_is_completed(scheduled_event)),
+            timeout=timeout,
+            fetcher=fetcher,
+        )
         if summary is None:
             errors.append(f"historical_boxscore:{game_id}:unavailable")
             historical_failures = True
@@ -1354,7 +1495,6 @@ def acquire_nba_data(
         game = historical_games_by_id.get(game_id) or _game_from_summary(summary, game_id)
         if game:
             game["status"] = game.get("status") or "STATUS_FINAL"
-            player_stats.extend(_normalize_player_stats(summary, game))
     for game_id in sorted({str(game_id) for game_id in logged_game_ids}):
         summary = boxscores.get(game_id)
         status_data = summary.get("header", {}) if isinstance(summary, Mapping) else {}
@@ -1381,6 +1521,78 @@ def acquire_nba_data(
             game["status"] = status_label or "STATUS_UNKNOWN"
             games_by_id.setdefault(game_id, game)
 
+    if not odds_offers:
+        season_schedule_status = (
+            "unavailable"
+            if historical_schedule is None
+            else "success"
+            if historical_schedule_complete
+            else "partial"
+        )
+        historical_boxscores_status = (
+            "unavailable"
+            if historical_schedule is None and historical_failures
+            else "unavailable"
+            if historical_failures and not historical_boxscores
+            else "partial"
+            if historical_failures or not historical_schedule_complete
+            else "success"
+        )
+        if day >= datetime.now(NEW_YORK).date() and not _odds_api_key(api_key):
+            errors.append("odds_events:missing_api_key")
+        return {
+            "target_date": day.isoformat(),
+            "season": season_year,
+            "next_upcoming_date": next_upcoming_date,
+            "schedule": schedule,
+            "games": games,
+            "boxscores": boxscores,
+            "historical_games": historical_games,
+            "historical_boxscores": historical_boxscores,
+            "player_stats": player_stats,
+            "player_history": {},
+            "player_history_errors": {},
+            "injuries": None,
+            "injury_statuses": [],
+            "injury_statuses_status": "not_requested",
+            "team_stats": {},
+            "team_stats_errors": [],
+            "team_stats_status": "not_requested",
+            "matchup_context": {},
+            "league_pace": None,
+            "league_pace_coverage": {
+                "sample_size": 0,
+                "required": 25,
+                "total_teams": 30,
+                "available": False,
+            },
+            "league_defensive_allowance": {
+                category: None for category in _DEFENSIVE_ALIASES
+            },
+            "league_defensive_allowance_coverage": {
+                category: {
+                    "sample_size": 0,
+                    "required": 25,
+                    "total_teams": 30,
+                    "available": False,
+                }
+                for category in _DEFENSIVE_ALIASES
+            },
+            "odds_events": odds_events,
+            "event_odds": event_odds,
+            "odds_offers": [],
+            "api_audit": audit,
+            "season_schedule_status": season_schedule_status,
+            "historical_boxscores_status": historical_boxscores_status,
+            "season_boxscores_status": "success",
+            "season_boxscores_used": 0,
+            "season_boxscore_errors": [],
+            "season_boxscore_source": "not_required_no_offers",
+            "roster_errors": [],
+            "player_history_status": "not_requested",
+            "errors": errors,
+        }
+
     game_team_ids = {
         team["team_id"]
         for game in games
@@ -1394,8 +1606,8 @@ def acquire_nba_data(
         for team in (game.get("home_team"), game.get("away_team"))
         if team and team.get("team_id")
     }
-    # Fetching team-level stats is inexpensive, and a league baseline is only
-    # published when coverage reaches the NBA's full-team threshold.
+    # Fetching team-level stats is inexpensive; the baseline uses all available
+    # current-season teams, up to 25 as the minimum league-wide coverage.
     stats_team_ids = sorted(league_team_ids | selected_team_ids)
 
     injuries = fetch_injuries(timeout=timeout, fetcher=fetcher)
@@ -1425,10 +1637,75 @@ def acquire_nba_data(
         team_stats[team_id] = result
         team_metric_data[team_id] = _team_metrics(result)
 
+    season_boxscore_samples: dict[str, list[dict[str, Any]]] = {}
+    season_boxscore_errors: list[str] = []
+    completed_season_events = {
+        game_id: event
+        for game_id, event in historical_events.items()
+        if _game_is_completed(event)
+        and _is_regular_season_event(event)
+        and (local_time := _event_local_datetime(event)) is not None
+        and local_time.date() < day
+    }
+    missing_provider_metrics = any(
+        team_id not in team_metric_data
+        or team_metric_data[team_id].get("pace") is None
+        or any(
+            team_metric_data[team_id].get("defensive_allowance", {}).get(category) is None
+            for category in _DEFENSIVE_ALIASES
+        )
+        for team_id in league_team_ids
+    ) or len(league_team_ids) < 25
+    season_boxscores_status = "success"
+    season_boxscores_used = 0
+    if missing_provider_metrics and historical_schedule_complete and completed_season_events:
+        season_boxscore_samples, season_boxscores_used, season_boxscore_errors = (
+            _season_boxscore_samples(
+                completed_season_events,
+                historical_games_by_id,
+                historical_boxscores,
+                timeout=timeout,
+                fetcher=fetcher,
+            )
+        )
+        if season_boxscore_errors:
+            season_boxscores_status = (
+                "partial" if season_boxscores_used else "unavailable"
+            )
+        else:
+            missing_sample_teams: list[str] = []
+            for team_id in league_team_ids:
+                provider_metrics = team_metric_data.get(team_id, {})
+                provider_defense = provider_metrics.get("defensive_allowance", {})
+                samples = season_boxscore_samples.get(team_id, [])
+                if provider_metrics.get("pace") is None and sum(
+                    item.get("pace") is not None for item in samples
+                ) < 1:
+                    missing_sample_teams.append(team_id)
+                    continue
+                if any(
+                    provider_defense.get(category) is None
+                    and sum(item.get(category) is not None for item in samples) < 1
+                    for category in _DEFENSIVE_ALIASES
+                ):
+                    missing_sample_teams.append(team_id)
+            if missing_sample_teams:
+                season_boxscores_status = "partial"
+    elif missing_provider_metrics and not historical_schedule_complete:
+        season_boxscores_status = "unavailable"
+    elif missing_provider_metrics:
+        season_boxscores_status = "unavailable"
+
     offer_names = {
         str(offer.get("player", "")).casefold()
         for offer in odds_offers
         if offer.get("player")
+    }
+    team_by_id = {
+        team["team_id"]: team
+        for game in games
+        for team in (game.get("home_team"), game.get("away_team"))
+        if team and team.get("team_id")
     }
     rosters: list[dict[str, Any]] = []
     roster_errors: list[str] = []
@@ -1440,7 +1717,11 @@ def acquire_nba_data(
             if roster_payload is None:
                 roster_errors.append(f"roster:{team_id}:unavailable")
                 continue
-            rosters.extend(_roster_players(roster_payload, team_id))
+            team_players = _roster_players(roster_payload, team_id)
+            for player in team_players:
+                team_info = team_by_id.get(team_id, {})
+                player["team"] = team_info.get("abbreviation") or team_info.get("name")
+            rosters.extend(team_players)
     roster_by_name: dict[str, dict[str, Any]] = {}
     for player in rosters:
         roster_by_name[str(player.get("player", "")).casefold()] = player
@@ -1454,6 +1735,7 @@ def acquire_nba_data(
         if roster_player:
             offer["player_id"] = roster_player["player_id"]
             offer["team_id"] = roster_player.get("team_id")
+            offer["team"] = roster_player.get("team")
             requested_players[roster_player["player_id"]] = roster_player
         elif offer.get("player_id"):
             requested_players[str(offer["player_id"])] = {
@@ -1464,10 +1746,11 @@ def acquire_nba_data(
             }
         elif name:
             player_history_errors[name] = "player_id_unresolved"
-    for roster_error in roster_errors:
+    if roster_errors:
         for offer in odds_offers:
-            if str(offer.get("team_id", "")) in roster_error:
-                player_history_errors[str(offer.get("player", "")).casefold()] = "roster_unavailable"
+            name = str(offer.get("player", "")).casefold()
+            if name and name not in roster_by_name:
+                player_history_errors[name] = "roster_unavailable"
 
     log_completed = 0
     for player in requested_players.values():
@@ -1490,7 +1773,10 @@ def acquire_nba_data(
             player_history_errors[str(player_id)] = "gamelog_invalid_shape"
             continue
         log_completed += 1
-        player_logs.extend(row for row in rows if row["game_date"] < day.isoformat())
+        prior_rows = [row for row in rows if row["game_date"] < day.isoformat()]
+        if not prior_rows:
+            player_history_errors[str(player_id)] = "no_current_season_games"
+        player_logs.extend(prior_rows)
     player_stats.extend(player_logs)
     player_history = _player_history(player_logs)
     if not odds_offers:
@@ -1504,16 +1790,15 @@ def acquire_nba_data(
 
     # Build matchup and league metrics from provider season values, with
     # completed boxscore samples as a transparent fallback.
-    boxscore_team_samples: dict[str, list[dict[str, Any]]] = {}
-    for game_id, summary in historical_boxscores.items():
-        game = historical_games_by_id.get(game_id) or _game_from_summary(summary, game_id)
-        if not game:
-            continue
-        for team_id, values in _boxscore_team_game_metrics(summary, game).items():
-            boxscore_team_samples.setdefault(team_id, []).append(values)
+    boxscore_team_samples = (
+        season_boxscore_samples if season_boxscores_status == "success" else {}
+    )
 
     teams_in_league = 30
-    minimum_league_coverage = 25
+    available_season_team_count = len(league_team_ids)
+    minimum_league_coverage = (
+        min(25, available_season_team_count) if available_season_team_count else 25
+    )
     team_paces: dict[str, float] = {}
     team_defense: dict[str, dict[str, float]] = {}
     team_defense_samples: dict[str, dict[str, int]] = {}
@@ -1639,58 +1924,16 @@ def acquire_nba_data(
 
     if historical_schedule is None:
         season_schedule_status = "unavailable"
+    elif not historical_schedule_complete:
+        season_schedule_status = "partial"
     else:
         season_schedule_status = "success"
     if historical_schedule is None:
         historical_boxscores_status = "unavailable"
-    elif historical_failures:
+    elif historical_failures or not historical_schedule_complete:
         historical_boxscores_status = "partial" if historical_boxscores else "unavailable"
     else:
         historical_boxscores_status = "success"
-
-    odds_events = fetch_odds_events(day, api_key=api_key, timeout=timeout, fetcher=fetcher)
-    odds_event_audit = [
-        row
-        for row in audit
-        if row.get("source") == "odds_api" and str(row.get("endpoint", "")).endswith("/events")
-    ]
-    odds_request_failed = bool(odds_event_audit) and not any(
-        row.get("status") in {200, "200", "cached"} for row in odds_event_audit
-    )
-    if not _odds_api_key(api_key):
-        errors.append("odds_events:missing_api_key")
-    elif odds_request_failed:
-        errors.append("odds_events:unavailable")
-
-    event_odds: dict[str, Any] = {}
-    odds_offers: list[dict[str, Any]] = []
-    for event in odds_events:
-        event_id = event.get("id")
-        if event_id is None:
-            continue
-        commence_time = event.get("commence_time")
-        # fetch_event_odds itself fails closed if the event has started or its
-        # commence time is missing/unparseable.
-        odds = fetch_event_odds(
-            str(event_id),
-            api_key=api_key,
-            commence_time=commence_time,
-            timeout=timeout,
-            fetcher=fetcher,
-        )
-        if odds is None:
-            errors.append(f"event_odds:{event_id}:unavailable")
-            continue
-        event_odds[str(event_id)] = odds
-        game_id = _matched_game_id(event, games)
-        flattened = _normalize_odds_offers(event_id, odds, game_id=game_id)
-        for offer in flattened:
-            if offer.get("player") and not offer.get("player_id"):
-                player = roster_by_name.get(str(offer["player"]).casefold())
-                if player:
-                    offer["player_id"] = player.get("player_id")
-                    offer["team_id"] = player.get("team_id")
-        odds_offers.extend(flattened)
 
     output: dict[str, Any] = {
         "target_date": day.isoformat(),
@@ -1711,6 +1954,21 @@ def acquire_nba_data(
         "league_pace_coverage": league_pace_coverage,
         "league_defensive_allowance": league_defensive_allowance,
         "league_defensive_allowance_coverage": league_defensive_allowance_coverage,
+        "season_boxscores_status": season_boxscores_status,
+        "season_boxscores_used": season_boxscores_used,
+        "season_boxscore_errors": season_boxscore_errors,
+        "season_boxscore_source": (
+            "completed_boxscore_sample"
+            if season_boxscores_used
+            else "espn_team_statistics"
+            if team_stats
+            else "unavailable"
+        ),
+        "team_stats_errors": team_stats_errors,
+        "team_stats_status": "partial" if team_stats_errors else "success",
+        "roster_errors": roster_errors,
+        "player_history_errors": player_history_errors,
+        "injury_statuses_status": "success" if injuries is not None else "unavailable",
         "odds_events": odds_events,
         "event_odds": event_odds,
         "odds_offers": odds_offers,
@@ -1739,6 +1997,10 @@ def _normalize_odds_offers(
     for bookmaker in payload.get("bookmakers", []):
         if not isinstance(bookmaker, Mapping):
             continue
+        book_key = str(bookmaker.get("key") or "").casefold()
+        book_title = str(bookmaker.get("title") or "").casefold()
+        if book_key != "fanduel" and book_title != "fanduel":
+            continue
         for market in bookmaker.get("markets", []):
             if not isinstance(market, Mapping):
                 continue
@@ -1751,11 +2013,12 @@ def _normalize_odds_offers(
                         "game_id": game_id,
                         "commence_time": commence_time,
                         "player": outcome.get("description") or outcome.get("name"),
-                        "player_id": outcome.get("player_id") or outcome.get("id"),
+                        "player_id": outcome.get("player_id"),
                         "market": market.get("key"),
                         "line": outcome.get("point"),
                         "odds": outcome.get("price"),
                         "side": str(outcome.get("name", "")).casefold(),
+                        "is_alternate": str(market.get("key", "")).endswith("_alternate"),
                         "bookmaker": bookmaker.get("key") or bookmaker.get("title"),
                         "game_status": "started" if locked else "scheduled",
                         "locked": locked,

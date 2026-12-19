@@ -55,7 +55,8 @@ def slate_fixture():
         }},
         "injuries": {"injuries": []}, "injury_statuses": [], "team_stats": {"1": {}},
         "matchup_context": {"game1": {"1": context}}, "league_pace": 100,
-        "season_schedule_status": "success", "player_history_status": "partial",
+        "season_schedule_status": "success", "season_boxscores_status": "success",
+        "player_history_status": "partial",
         "boxscores": {}, "api_audit": [], "errors": [],
     }
     return now, day, data
@@ -97,6 +98,9 @@ class PropsIntegrationTests(unittest.TestCase):
         data["injuries"] = None
         self.assertEqual(nba_props._project(data, now), [])
         data["injuries"] = {"injuries": []}
+        data["injury_statuses"] = [{"player_id": "7", "status": "Out"}]
+        self.assertEqual(nba_props._project(data, now), [])
+        data["injury_statuses"] = []
         data["games"][0]["status"] = "STATUS_IN_PROGRESS"
         self.assertEqual(nba_props._project(data, now), [])
         data["games"][0]["status"] = "STATUS_SCHEDULED"
@@ -116,6 +120,7 @@ class PropsIntegrationTests(unittest.TestCase):
             writer.writeheader()
             writer.writerow(row)
         data["odds_events"] = []
+        data["odds_offers"] = []
         data["errors"] = ["injuries:unavailable"]
         data["boxscores"]["old"] = {
             "header": {"competitions": [{"status": {"type": {"completed": True, "state": "post"}}}]},
@@ -140,11 +145,76 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertIn("Test Player", self.report.read_text(encoding="utf-8"))
         original = self.report.read_bytes()
+        data["season_boxscores_status"] = "partial"
+        result, _ = self.run_pipeline(day, data)
+        self.assertEqual(result, 1)
+        self.assertEqual(self.report.read_bytes(), original)
+        data["season_boxscores_status"] = "success"
         data["injuries"] = None
         data["errors"].append("injuries:unavailable")
         result, _ = self.run_pipeline(day, data)
         self.assertEqual(result, 1)
         self.assertEqual(self.report.read_bytes(), original)
+
+    def test_scheduled_event_without_offers_needs_no_projection_inputs(self):
+        _, day, data = slate_fixture()
+        data.update(
+            odds_offers=[], injuries=None, season_boxscores_status="not_requested",
+            player_history_status="not_requested", player_history={}, team_stats={},
+        )
+        result, _ = self.run_pipeline(day, data)
+        self.assertEqual(result, 0)
+        self.assertNotIn("Test Player", self.report.read_text(encoding="utf-8"))
+
+    def test_projected_picks_feed_zero_overlap_tickets(self):
+        now, _, data = slate_fixture()
+        original = data["player_history"]["7"]
+        original["team"] = None
+        for player_id, name, team_id in (("8", "Player Two", "1"), ("9", "Player Three", "2")):
+            player = {
+                **original, "player_id": player_id, "player": name, "team_id": team_id,
+                "team": "AAA" if team_id == "1" else "BBB",
+                "season_history": [
+                    {**row, "player_id": player_id, "player": name, "team_id": team_id}
+                    for row in original["season_history"]
+                ],
+            }
+            data["player_history"][player_id] = player
+            data["odds_offers"].append({**data["odds_offers"][0], "player": name})
+        data["matchup_context"]["game1"]["2"] = {
+            **data["matchup_context"]["game1"]["1"], "is_home": False,
+        }
+        picks = nba_props._project(data, now)
+        tickets = nba_props.nba_projection.build_parlay_tickets(picks)
+        self.assertEqual(len(tickets), 1)
+        self.assertEqual(len(tickets[0].legs), 3)
+        report = nba_props.nba_reporting.generate_markdown_report(
+            picks, parlays=tickets, generated_at=now
+        )
+        self.assertIn("Player Three", report)
+
+    def test_boxscore_rows_do_not_duplicate_season_history(self):
+        now, _, data = slate_fixture()
+        history = data["player_history"]["7"]["season_history"]
+        data["player_stats"] = history + [
+            {**history[-1], "minutes": 5, "stats": {"points": 0}}
+        ]
+        picks = nba_props._project(data, now)
+        self.assertEqual(len(picks), 1)
+        self.assertEqual(picks[0]["sample_size"], 8)
+        self.assertEqual(picks[0]["season_average"], 30)
+        self.assertEqual(picks[0]["season_minutes"], 32)
+
+    def test_provider_exception_does_not_expose_key_or_replace_report(self):
+        _, day, _ = slate_fixture()
+        self.report.write_text("existing report", encoding="utf-8")
+        with patch.object(nba_props.nba_data, "select_slate_date", return_value=day), \
+             patch.object(nba_props.nba_data, "acquire_nba_data", side_effect=RuntimeError(
+                 "https://example.invalid/?apiKey=test-key"
+             )), redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(nba_props.main(), 1)
+        self.assertNotIn("test-key", stderr.getvalue())
+        self.assertEqual(self.report.read_text(encoding="utf-8"), "existing report")
 
 
 if __name__ == "__main__":
