@@ -259,6 +259,147 @@ class NbaDataTests(unittest.TestCase):
         self.assertEqual(audit[0]["endpoint"], "/v4/sports/basketball_nba/events")
         self.assertNotIn("secret", str(audit))
 
+    def test_recent_schedule_uses_14_daily_requests_and_keeps_partial_results(self):
+        seen = []
+        end = date(2099, 12, 1)
+
+        def fetcher(url, headers, timeout):
+            query = parse_qs(urlsplit(url).query)
+            self.assertEqual(set(query), {"dates"})
+            day = query["dates"][0]
+            seen.append(day)
+            if day == "20991125":
+                raise TimeoutError()
+            return {"events": [{"id": day}]}
+
+        result = nba_data.fetch_season_schedule(2100, end, fetcher=fetcher)
+        self.assertEqual(seen, [
+            (end - timedelta(days=offset)).strftime("%Y%m%d")
+            for offset in range(13, -1, -1)
+        ])
+        self.assertFalse(result["_complete"])
+        self.assertEqual(len(result["events"]), 13)
+
+    def test_slate_checks_today_and_tomorrow_in_eastern_time(self):
+        seen = []
+
+        def fetcher(url, headers, timeout):
+            query = parse_qs(urlsplit(url).query)
+            if urlsplit(url).path.endswith("/events"):
+                self.assertEqual(set(query), {"apiKey"})
+                return []
+            seen.append(query["dates"][0])
+            return {"events": [{
+                "id": "tomorrow", "date": "2099-12-03T00:30:00Z",
+            }]} if query["dates"] == ["20991202"] else {"events": []}
+
+        result = nba_data.select_slate_date(
+            "2099-12-01", api_key="unit-test-key", fetcher=fetcher
+        )
+        self.assertEqual(result, date(2099, 12, 2))
+        self.assertEqual(seen, ["20991201", "20991202"])
+
+    def test_espn_outage_uses_odds_events_with_no_fake_team_ids(self):
+        def fetcher(url, headers, timeout):
+            if "espn.com" in url:
+                raise TimeoutError()
+            query = parse_qs(urlsplit(url).query)
+            self.assertEqual(set(query), {"apiKey"})
+            return [{
+                "id": "fallback", "commence_time": "2099-12-02T00:30:00Z",
+                "home_team": "Team A", "away_team": "Team B",
+            }]
+
+        with patch.object(nba_data, "fetch_event_odds", return_value=None):
+            result = nba_data.acquire_nba_data(
+                "2099-12-01", api_key="unit-test-key", fetcher=fetcher
+            )
+        self.assertEqual(result["games"][0]["game_id"], "odds:fallback")
+        self.assertIsNone(result["games"][0]["home_team"]["team_id"])
+        self.assertIn("schedule:odds_api_fallback", result["errors"])
+        self.assertEqual(result["odds_offers"], [])
+
+    def test_recent_boxscores_supply_player_logs_and_matchup_metrics(self):
+        day = date(2099, 12, 1)
+
+        def event(event_id, game_day, final=False):
+            return {
+                "id": event_id,
+                "date": datetime.combine(game_day, time(19), nba_data.NEW_YORK).isoformat(),
+                "status": {"type": {
+                    "name": "STATUS_FINAL" if final else "STATUS_SCHEDULED",
+                    "completed": final,
+                }},
+                "competitions": [{"competitors": [
+                    {"homeAway": side, "team": {
+                        "id": team_id, "displayName": f"Team {team_id}",
+                    }}
+                    for side, team_id in (("home", "1"), ("away", "2"))
+                ]}],
+            }
+
+        summary = {
+            "header": {"competitions": [{"status": {"type": {"completed": True}}}]},
+            "boxscore": {"players": [
+                {"team": {"id": team_id}, "statistics": [{
+                    "labels": ["MIN", "FG", "3PT", "FT", "OREB", "REB", "AST", "TO", "PTS"],
+                    "athletes": [{
+                        "athlete": {"id": team_id, "displayName": f"Player {team_id}"},
+                        "stats": ["32:30", "7-15", "3-8", "2-2", "1", "5", "4", "2", "19"],
+                    }],
+                }]}
+                for team_id in ("1", "2")
+            ]},
+        }
+        seen_summaries = []
+
+        def fetcher(url, headers, timeout):
+            path = urlsplit(url).path
+            query = parse_qs(urlsplit(url).query)
+            if path.endswith("/scoreboard"):
+                if query["dates"] == ["20991201"]:
+                    return {"events": [event("upcoming", day)]}
+                if query["dates"] == ["20991120"]:
+                    return {"events": [event("recent", date(2099, 11, 20), True)]}
+                if query["dates"] == ["20991121"]:
+                    return {"events": [event("unavailable", date(2099, 11, 21), True)]}
+                if query["dates"] == ["20991125"]:
+                    raise TimeoutError()
+                return {"events": []}
+            if path.endswith("/summary"):
+                seen_summaries.append(query["event"][0])
+                if query["event"] == ["unavailable"]:
+                    raise TimeoutError()
+                return summary
+            self.fail(f"Unexpected endpoint: {path}")
+
+        with patch.object(nba_data, "fetch_odds_events", return_value=[{
+            "id": "odds", "home_team": "Team 1", "away_team": "Team 2",
+            "commence_time": event("upcoming", day)["date"],
+        }]), patch.object(nba_data, "fetch_event_odds", return_value={
+            "commence_time": event("upcoming", day)["date"],
+            "bookmakers": [{"key": "fanduel", "markets": [{
+                "key": "player_points", "outcomes": [{
+                    "name": "Over", "description": "Player 1", "point": 10.5, "price": -110,
+                }],
+            }]}],
+        }), patch.object(nba_data, "fetch_injuries", return_value={"injuries": []}):
+            result = nba_data.acquire_nba_data(day, api_key="unit-test-key", fetcher=fetcher)
+        self.assertEqual(seen_summaries[0], "recent")
+        self.assertIn("unavailable", seen_summaries)
+        history = result["player_history"]["1"]["season_history"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["minutes"], 32.5)
+        self.assertEqual(history[0]["stats"]["threes"], 3)
+        self.assertEqual(history[0]["stats"]["assists"], 4)
+        context = result["matchup_context"]["upcoming"]["1"]
+        self.assertTrue(context["pace_available"])
+        self.assertEqual(context["defensive_allowance"]["points"], 19)
+        self.assertEqual(context["defensive_allowance"]["rebounds"], 5)
+        self.assertEqual(result["season_schedule_status"], "partial")
+        self.assertEqual(result["season_boxscores_status"], "partial")
+        self.assertEqual(result["team_stats"]["1"]["sample_size"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
