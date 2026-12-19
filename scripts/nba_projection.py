@@ -1,0 +1,1041 @@
+"""Pure NBA player-prop projection, qualification, and parlay logic."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from math import erf, floor, isclose, isfinite, sqrt
+from statistics import mean, stdev
+from typing import Any, Iterable, Mapping, Sequence
+
+
+SEASON_WEIGHT = 0.60
+RECENT_WEIGHT = 0.40
+RECENT_GAMES = 7
+MIN_SEASON_MINUTES = 24.0
+MAIN_MAX_NEGATIVE_ODDS = -135
+ALT_MAX_NEGATIVE_ODDS = -185
+MAX_PARLAY_TICKETS = 3
+MIN_PARLAY_SIZE = 3
+MAX_PARLAY_SIZE = 7
+MAX_PLAYERS_PER_TEAM = 2
+MIN_PACE_FACTOR = 0.85
+MAX_PACE_FACTOR = 1.15
+DEFAULT_HOME_FACTOR = 1.02
+
+STAT_THRESHOLDS: dict[str, tuple[float, float, float]] = {
+    "points": (10.5, 3.0, 4.5),
+    "rebounds": (4.5, 1.3, 2.0),
+    "assists": (3.5, 1.2, 1.8),
+    "threes": (1.5, 0.65, 1.0),
+}
+
+
+@dataclass(frozen=True)
+class PropProjection:
+    player: str
+    market: str
+    line: float
+    projected_value: float | None
+    standard_deviation: float
+    probability_over: float
+    probability_under: float
+    sample_size: int
+    edge: float | None = None
+    odds: float | None = None
+    side: str = "over"
+    player_id: str | None = None
+    team_id: str | None = None
+    team: str | None = None
+    game_id: str | None = None
+    game_status: str | None = None
+    locked: bool = False
+    season_average: float | None = None
+    recent_average: float | None = None
+    season_minutes: float | None = None
+    projected_minutes: float | None = None
+    pace_factor: float | None = None
+    home_factor: float | None = None
+    defense_factor: float | None = None
+    line_edge: float | None = None
+    raw_unit_edge: float | None = None
+    bookmaker: str | None = None
+    tier: str | None = None
+    eligible: bool = False
+    reasons: tuple[str, ...] = ()
+    injury_status: str | None = None
+    best_offer: Mapping[str, Any] | None = None
+
+    @property
+    def cushion(self) -> float | None:
+        return self.line_edge
+
+    @property
+    def recommended_side(self) -> str:
+        return "over"
+
+    @property
+    def recommended_probability(self) -> float:
+        return self.probability_over
+
+
+@dataclass(frozen=True)
+class GuardrailResult:
+    projection: PropProjection
+    passed: bool
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ParlayResult:
+    legs: tuple[Any, ...]
+    target_size: int
+    available_size: int
+    accepted: bool
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ParlayTicket:
+    ticket_number: int
+    legs: tuple[Any, ...]
+    size: int
+    combined_raw_unit_edge: float
+
+
+def _number(value: Any, name: str) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number") from exc
+    if not isfinite(result):
+        raise ValueError(f"{name} must be a finite number")
+    return result
+
+
+def _key(value: Any) -> str:
+    return str(value or "").strip().lower().replace(" ", "_").replace("-", "_")
+
+
+def _canonical_market(value: Any) -> str:
+    key = _key(value)
+    key = key.removeprefix("player_").removesuffix("_alternate")
+    aliases = {
+        "pts": "points",
+        "point": "points",
+        "reb": "rebounds",
+        "rebound": "rebounds",
+        "ast": "assists",
+        "assist": "assists",
+        "three_pointers": "threes",
+        "three_pointer": "threes",
+        "three_pointers_made": "threes",
+        "three_point_field_goals_made": "threes",
+        "fg3m": "threes",
+        "3pm": "threes",
+        "3ptm": "threes",
+        "3_point_field_goals_made": "threes",
+    }
+    return aliases.get(key, key)
+
+
+def _market_value(stats: Mapping[str, Any], market: str) -> float | None:
+    wanted = _canonical_market(market)
+    for key, value in stats.items():
+        if _canonical_market(key) == wanted:
+            try:
+                return _number(value, f"stat {key}")
+            except ValueError:
+                return None
+    return None
+
+
+def _minutes_value(record: Mapping[str, Any]) -> float | None:
+    raw = record.get("minutes")
+    stats = record.get("stats")
+    if raw is None and isinstance(stats, Mapping):
+        for key in ("minutes", "min", "mins"):
+            if key in stats:
+                raw = stats[key]
+                break
+    if raw is None:
+        return None
+    if isinstance(raw, str) and ":" in raw:
+        try:
+            minutes, seconds = raw.split(":", 1)
+            return float(minutes) + float(seconds) / 60.0
+        except ValueError:
+            return None
+    try:
+        return _number(raw, "minutes")
+    except ValueError:
+        return None
+
+
+def _completed(row: Mapping[str, Any]) -> bool:
+    status = _key(row.get("game_status", row.get("status", "completed")))
+    status = status.removeprefix("status_")
+    return status not in {
+        "scheduled",
+        "pre",
+        "in_progress",
+        "live",
+        "started",
+        "postponed",
+        "cancelled",
+    }
+
+
+def _history_rows(
+    history: Sequence[Mapping[str, Any]] | Mapping[str, Any],
+) -> tuple[Mapping[str, Any], ...]:
+    if isinstance(history, Mapping):
+        rows: Any = (
+            history.get("season_history")
+            or history.get("history")
+            or history.get("games")
+            or history.get("season")
+            or ()
+        )
+        if isinstance(rows, Mapping):
+            rows = rows.get("games") or rows.get("history") or rows.get("records") or ()
+    else:
+        rows = history
+    completed = [
+        row for row in rows
+        if isinstance(row, Mapping) and _completed(row)
+    ]
+    return tuple(sorted(completed, key=lambda row: str(row.get("game_date", ""))))
+
+
+def _recent_rows(
+    history: Sequence[Mapping[str, Any]] | Mapping[str, Any],
+    season_rows: Sequence[Mapping[str, Any]],
+) -> tuple[Mapping[str, Any], ...]:
+    if isinstance(history, Mapping):
+        recent: Any = (
+            history.get("last7")
+            or history.get("last_7")
+            or history.get("last_7_games")
+        )
+        if isinstance(recent, Mapping):
+            recent = recent.get("games") or recent.get("history") or ()
+        if isinstance(recent, Sequence) and not isinstance(recent, (str, bytes)):
+            usable = [
+                row for row in recent
+                if isinstance(row, Mapping) and _completed(row)
+            ]
+            return tuple(
+                sorted(usable, key=lambda row: str(row.get("game_date", "")))[-RECENT_GAMES:]
+            )
+    return tuple(season_rows[-RECENT_GAMES:])
+
+
+def _normal_cdf(value: float, center: float, deviation: float) -> float:
+    if deviation <= 0:
+        return 0.0 if value < center else 1.0 if value > center else 0.5
+    return 0.5 * (1.0 + erf((value - center) / (deviation * sqrt(2.0))))
+
+
+def _probability_over(
+    values: Sequence[float],
+    line: float,
+    projection: float,
+    deviation: float | None = None,
+) -> float:
+    if deviation is None:
+        deviation = stdev(values) if len(values) > 1 else 0.0
+    # Box-score stats resolve to whole numbers; this boundary handles integer
+    # and half-point sportsbook lines without rounding projection inputs.
+    boundary = floor(line) + 0.5
+    return min(1.0, max(0.0, 1.0 - _normal_cdf(boundary, projection, deviation)))
+
+
+def calculate_raw_unit_edge(probability: float, american_odds: float) -> float:
+    """Return expected net units per unit staked; informational, not a filter."""
+    chance = _number(probability, "probability")
+    price = _number(american_odds, "american_odds")
+    if not 0 <= chance <= 1:
+        raise ValueError("probability must be between 0 and 1")
+    if price == 0:
+        raise ValueError("american_odds must not be zero")
+    profit = price / 100.0 if price > 0 else 100.0 / abs(price)
+    return chance * profit - (1.0 - chance)
+
+
+def _game_locked(status: Any, locked: Any = False) -> bool:
+    if bool(locked):
+        return True
+    normalized = _key(status).removeprefix("status_")
+    return normalized in {
+        "started",
+        "in_progress",
+        "live",
+        "final",
+        "completed",
+        "closed",
+    }
+
+
+def _injury_status(player: Mapping[str, Any], target: Mapping[str, Any]) -> str:
+    status: Any = player.get("injury_status") or player.get("status")
+    if not status:
+        statuses = target.get("injury_statuses") or target.get("injuries")
+        if isinstance(statuses, Mapping):
+            pid = player.get("player_id")
+            status = statuses.get(str(pid)) or statuses.get(player.get("player"))
+        elif isinstance(statuses, Sequence) and not isinstance(statuses, (str, bytes)):
+            for record in statuses:
+                if not isinstance(record, Mapping):
+                    continue
+                same_id = (
+                    player.get("player_id") is not None
+                    and str(record.get("player_id")) == str(player.get("player_id"))
+                )
+                same_name = _key(record.get("player")) == _key(player.get("player"))
+                if same_id or same_name:
+                    status = record.get("status") or record.get("injury_status")
+                    break
+    if isinstance(status, Mapping):
+        status = status.get("status") or status.get("name")
+    return _key(status or "available")
+
+
+def _bounded_pace_factor(value: float) -> float:
+    return min(MAX_PACE_FACTOR, max(MIN_PACE_FACTOR, value))
+
+
+def _category_value(value: Any, market: str) -> Any:
+    if not isinstance(value, Mapping):
+        return value
+    category = _canonical_market(market)
+    for key, item in value.items():
+        if _canonical_market(key) == category:
+            return item
+    return None
+
+
+def _matchup_factors(
+    player: Mapping[str, Any],
+    target: Mapping[str, Any],
+    market: str,
+    league_pace: float,
+) -> tuple[float | None, float | None, float | None, tuple[str, ...]]:
+    reasons: list[str] = []
+    direct_pace = target.get("pace_factor")
+    if direct_pace is not None:
+        try:
+            pace_factor = _bounded_pace_factor(_number(direct_pace, "pace_factor"))
+        except ValueError:
+            pace_factor = None
+            reasons.append("PACE_UNAVAILABLE")
+    else:
+        team_pace = target.get("team_pace")
+        opponent_pace = target.get("opponent_pace")
+        try:
+            if team_pace is None or opponent_pace is None:
+                raise ValueError
+            neutral_pace = _number(
+                target.get("league_pace")
+                if target.get("league_pace") is not None
+                else league_pace,
+                "league_pace",
+            )
+            if neutral_pace <= 0:
+                raise ValueError
+            pace_factor = _bounded_pace_factor(
+                mean(
+                    (
+                        _number(team_pace, "team_pace"),
+                        _number(opponent_pace, "opponent_pace"),
+                    )
+                )
+                / neutral_pace
+            )
+        except ValueError:
+            pace_factor = None
+            reasons.append("PACE_UNAVAILABLE")
+    if target.get("pace_available") is False:
+        pace_factor = None
+        reasons.append("PACE_UNAVAILABLE")
+
+    direct_defense = _category_value(
+        target.get("defense_factor", target.get("defensive_factor")), market
+    )
+    if direct_defense is not None:
+        try:
+            defense_factor = _number(direct_defense, "defense_factor")
+            if defense_factor <= 0:
+                raise ValueError
+        except ValueError:
+            defense_factor = None
+            reasons.append("DEFENSIVE_ALLOWANCE_UNAVAILABLE")
+    allowance_available = target.get("defensive_allowance_available")
+    if isinstance(allowance_available, Mapping):
+        allowance_available = _category_value(allowance_available, market)
+    if allowance_available is False:
+        defense_factor = None
+        reasons.append("DEFENSIVE_ALLOWANCE_UNAVAILABLE")
+    else:
+        allowance = _category_value(target.get("defensive_allowance"), market)
+        league_allowance = _category_value(
+            target.get("league_defensive_allowance"), market
+        )
+        try:
+            if allowance is None or league_allowance is None:
+                raise ValueError
+            denominator = _number(league_allowance, "league_defensive_allowance")
+            if denominator <= 0:
+                raise ValueError
+            defense_factor = _number(allowance, "defensive_allowance") / denominator
+            if defense_factor <= 0:
+                raise ValueError
+        except ValueError:
+            defense_factor = None
+            reasons.append("DEFENSIVE_ALLOWANCE_UNAVAILABLE")
+
+    direct_home = target.get("home_factor")
+    if direct_home is not None:
+        try:
+            home_factor = _number(direct_home, "home_factor")
+            if home_factor <= 0:
+                raise ValueError
+        except ValueError:
+            home_factor = None
+            reasons.append("HOME_AWAY_UNAVAILABLE")
+    else:
+        is_home = target.get("is_home")
+        if is_home is None:
+            home_team = target.get("home_team")
+            team_id = player.get("team_id")
+            if isinstance(home_team, Mapping) and team_id is not None:
+                is_home = str(home_team.get("team_id")) == str(team_id)
+        if is_home is None:
+            home_factor = None
+            reasons.append("HOME_AWAY_UNAVAILABLE")
+        else:
+            home_factor = DEFAULT_HOME_FACTOR if bool(is_home) else 1.0
+    if target.get("pace_stale"):
+        pace_factor = None
+        reasons.append("PACE_STALE")
+    if target.get("defensive_allowance_stale"):
+        defense_factor = None
+        reasons.append("DEFENSIVE_ALLOWANCE_STALE")
+    if target.get("matchup_data_complete") is False:
+        reasons.append("MATCHUP_DATA_INCOMPLETE")
+    return pace_factor, home_factor, defense_factor, tuple(dict.fromkeys(reasons))
+
+
+def _stat_thresholds(market: str) -> tuple[float, float, float] | None:
+    return STAT_THRESHOLDS.get(_canonical_market(market))
+
+
+def _tier_for(market: str, cushion: float) -> str | None:
+    thresholds = _stat_thresholds(market)
+    if thresholds is None:
+        return None
+    _, strong, top = thresholds
+    if cushion > top or isclose(cushion, top, rel_tol=1e-12, abs_tol=1e-12):
+        return "TOP PRIORITY"
+    if cushion > strong or isclose(cushion, strong, rel_tol=1e-12, abs_tol=1e-12):
+        return "STRONG LEAN"
+    return None
+
+
+def _offer_is_alternate(offer: Mapping[str, Any]) -> bool:
+    market = _key(offer.get("market"))
+    return bool(
+        offer.get("is_alternate")
+        or offer.get("alternate")
+        or market.endswith("_alternate")
+    )
+
+
+def best_odds_offer(
+    projection: PropProjection,
+    offers: Iterable[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """Choose the qualifying FanDuel over with the largest unrounded cushion."""
+    thresholds = _stat_thresholds(projection.market)
+    if thresholds is None or projection.projected_value is None:
+        return None
+    minimum_line, _, _ = thresholds
+    candidates: list[tuple[float, float, dict[str, Any]]] = []
+    for offer in offers:
+        if _game_locked(
+            offer.get("game_status", projection.game_status),
+            offer.get("locked", False),
+        ):
+            continue
+        if "fanduel" not in str(offer.get("bookmaker", "")).casefold():
+            continue
+        if str(offer.get("side", "")).casefold() != "over":
+            continue
+        if _canonical_market(offer.get("market")) != _canonical_market(projection.market):
+            continue
+        offer_player_id = offer.get("player_id")
+        offer_player = offer.get("player")
+        if offer_player_id and projection.player_id:
+            if str(offer_player_id) != projection.player_id:
+                if (
+                    not offer_player
+                    or _normalized_name(offer_player)
+                    != _normalized_name(projection.player)
+                ):
+                    continue
+        if not offer_player_id and not _normalized_name(offer_player):
+            continue
+        if (
+            offer_player
+            and projection.player
+            and _normalized_name(offer_player)
+            != _normalized_name(projection.player)
+        ):
+            continue
+        if projection.game_id and offer.get("game_id"):
+            if str(offer["game_id"]) != projection.game_id:
+                continue
+        try:
+            line = _number(offer.get("line"), "offer line")
+            odds = _number(offer.get("odds"), "offer odds")
+        except ValueError:
+            continue
+        if line < minimum_line and not isclose(
+            line, minimum_line, rel_tol=1e-12, abs_tol=1e-12
+        ):
+            continue
+        if odds == 0:
+            continue
+        alternate = _offer_is_alternate(offer)
+        if odds < (ALT_MAX_NEGATIVE_ODDS if alternate else MAIN_MAX_NEGATIVE_ODDS):
+            continue
+        cushion = projection.projected_value - line
+        tier = _tier_for(projection.market, cushion)
+        if tier is None:
+            continue
+        probability = _probability_over(
+            (),
+            line,
+            projection.projected_value,
+            projection.standard_deviation,
+        )
+        raw_unit_edge = calculate_raw_unit_edge(probability, odds)
+        selected = dict(offer)
+        selected.update(
+            line=line,
+            odds=odds,
+            side="over",
+            tier=tier,
+            cushion=cushion,
+            line_edge=cushion,
+            probability_over=probability,
+            raw_unit_edge=raw_unit_edge,
+        )
+        candidates.append((cushion, raw_unit_edge, selected))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: (item[0], item[1]))[2]
+
+
+def project_player_prop(
+    player: Mapping[str, Any],
+    market: str,
+    history: Sequence[Mapping[str, Any]] | Mapping[str, Any],
+    target: Mapping[str, Any],
+    *,
+    line: float,
+    odds_offers: Iterable[Mapping[str, Any]] = (),
+    min_minutes: float = MIN_SEASON_MINUTES,
+    league_pace: float | None = None,
+) -> PropProjection:
+    """Project and qualify one stat from normalized player/game/odds data.
+
+    The baseline is 60% season average plus 40% latest-seven average. Missing
+    player stats, pace, defense, or home/away data is fail-closed.
+    """
+    initial_line = _number(line, "line")
+    season_rows = _history_rows(history)
+    values_and_rows: list[tuple[Mapping[str, Any], float, float | None]] = []
+    for row in season_rows:
+        stats = row.get("stats")
+        if not isinstance(stats, Mapping):
+            continue
+        value = _market_value(stats, market)
+        if value is not None:
+            values_and_rows.append((row, value, _minutes_value(row)))
+
+    values = [entry[1] for entry in values_and_rows]
+    recent_rows = _recent_rows(history, [entry[0] for entry in values_and_rows])
+    recent_values = []
+    recent_minutes = []
+    for row in recent_rows:
+        stats = row.get("stats")
+        if isinstance(stats, Mapping):
+            recent_value = _market_value(stats, market)
+            if recent_value is not None:
+                recent_values.append(recent_value)
+        row_minutes = _minutes_value(row)
+        if row_minutes is not None:
+            recent_minutes.append(row_minutes)
+    if not recent_values:
+        recent_values = values[-RECENT_GAMES:]
+    season_average = mean(values) if values else None
+    recent_average = mean(recent_values) if recent_values else None
+    baseline = (
+        SEASON_WEIGHT * season_average + RECENT_WEIGHT * recent_average
+        if season_average is not None and recent_average is not None
+        else None
+    )
+
+    season_minutes = [
+        row_minutes
+        for row in season_rows
+        if (row_minutes := _minutes_value(row)) is not None
+    ]
+    season_mpg = mean(season_minutes) if season_minutes else None
+    projected_minutes = None
+    if season_mpg is not None:
+        if recent_minutes:
+            projected_minutes = (
+                SEASON_WEIGHT * season_mpg + RECENT_WEIGHT * mean(recent_minutes)
+            )
+
+    pace_factor, home_factor, defense_factor, matchup_reasons = _matchup_factors(
+        player, target, market, league_pace
+    )
+    projection_value = None
+    if (
+        baseline is not None
+        and pace_factor is not None
+        and home_factor is not None
+        and defense_factor is not None
+    ):
+        projection_value = baseline * pace_factor * home_factor * defense_factor
+    deviation = stdev(values) if len(values) > 1 else 0.0
+    status = _injury_status(player, target)
+    game_status = target.get("game_status")
+    locked = _game_locked(game_status)
+
+    reasons = list(matchup_reasons)
+    if not values:
+        reasons.append("PLAYER_STATS_UNAVAILABLE")
+    if target.get("player_stats_stale") or player.get("stats_stale"):
+        projection_value = None
+        reasons.append("PLAYER_STATS_STALE")
+    if season_mpg is None:
+        reasons.append("MINUTES_UNAVAILABLE")
+    elif (
+        season_mpg < _number(min_minutes, "min_minutes")
+        and not isclose(
+            season_mpg,
+            _number(min_minutes, "min_minutes"),
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
+    ):
+        reasons.append("LOW_MINUTES")
+    if status in {"out", "doubtful"}:
+        reasons.append("INJURY_OUT")
+    if locked:
+        reasons.append("GAME_LOCK")
+
+    stat_limits = _stat_thresholds(market)
+    if stat_limits is None:
+        reasons.append("UNSUPPORTED_MARKET")
+
+    preliminary_projection = projection_value
+    if preliminary_projection is not None:
+        # A provisional over probability supports raw unit edge reporting;
+        # it is never used as a qualification filter.
+        probability = (
+            _probability_over(values, initial_line, preliminary_projection)
+            if values
+            else 0.0
+        )
+    else:
+        probability = 0.0
+    preliminary = PropProjection(
+        player=str(player.get("player") or player.get("name") or ""),
+        market=_canonical_market(market),
+        line=initial_line,
+        projected_value=preliminary_projection,
+        standard_deviation=deviation,
+        probability_over=probability,
+        probability_under=1.0 - probability,
+        sample_size=len(values),
+        player_id=(
+            str(player.get("player_id")) if player.get("player_id") is not None else None
+        ),
+        team_id=str(player.get("team_id")) if player.get("team_id") is not None else None,
+        team=str(player.get("team") or player.get("team_abbreviation") or "") or None,
+        game_id=(
+            str(target.get("game_id")) if target.get("game_id") is not None else None
+        ),
+        game_status=game_status,
+        locked=locked,
+        season_average=season_average,
+        recent_average=recent_average,
+        season_minutes=season_mpg,
+        projected_minutes=projected_minutes,
+        pace_factor=pace_factor,
+        home_factor=home_factor,
+        defense_factor=defense_factor,
+        injury_status=status,
+        reasons=tuple(dict.fromkeys(reasons)),
+    )
+    offer = best_odds_offer(preliminary, odds_offers) if projection_value is not None else None
+    if offer is None:
+        reasons.append("ODDS_UNAVAILABLE")
+
+    selected_line = _number(offer["line"], "offer line") if offer else initial_line
+    if stat_limits is not None and selected_line < stat_limits[0] and not isclose(
+        selected_line, stat_limits[0], rel_tol=1e-12, abs_tol=1e-12
+    ):
+        reasons.append("LINE_BELOW_MINIMUM")
+    cushion = (
+        projection_value - selected_line if projection_value is not None else None
+    )
+    tier = str(offer["tier"]) if offer else None
+    raw_unit_edge = (
+        _number(offer["raw_unit_edge"], "raw_unit_edge") if offer else None
+    )
+    if tier is None and cushion is not None and stat_limits is not None:
+        tier = _tier_for(market, cushion)
+    eligible = (
+        offer is not None
+        and tier in {"TOP PRIORITY", "STRONG LEAN"}
+        and not reasons
+    )
+    if not eligible and offer is not None and reasons:
+        tier = None
+    return PropProjection(
+        **{
+            **preliminary.__dict__,
+            "line": selected_line,
+            "probability_over": (
+                _number(offer["probability_over"], "probability_over")
+                if offer
+                else probability
+            ),
+            "probability_under": (
+                1.0 - _number(offer["probability_over"], "probability_over")
+                if offer
+                else 1.0 - probability
+            ),
+            "edge": raw_unit_edge,
+            "odds": _number(offer["odds"], "odds") if offer else None,
+            "line_edge": cushion,
+            "raw_unit_edge": raw_unit_edge,
+            "bookmaker": str(offer.get("bookmaker")) if offer else None,
+            "tier": tier,
+            "eligible": eligible,
+            "reasons": tuple(dict.fromkeys(reasons)),
+            "best_offer": offer,
+        }
+    )
+
+
+def project_prop(
+    history: Iterable[float],
+    line: float,
+    *,
+    player: str = "",
+    market: str = "",
+    recent_window: int = RECENT_GAMES,
+    recent_weight: float = RECENT_WEIGHT,
+    implied_probability: float | None = None,
+    odds: float | None = None,
+    side: str | None = "over",
+    player_id: str | None = None,
+    game_id: str | None = None,
+    game_status: str | None = None,
+    locked: bool = False,
+) -> PropProjection:
+    """Compatibility helper for a pre-extracted history series."""
+    values = tuple(_number(value, "history value") for value in history)
+    if not values:
+        raise ValueError("history must contain at least one value")
+    if recent_window < 1:
+        raise ValueError("recent_window must be at least 1")
+    if side is not None and side.lower() != "over":
+        raise ValueError("NBA prop picks are over-only")
+    weight = _number(recent_weight, "recent_weight")
+    if not 0 <= weight <= 1:
+        raise ValueError("recent_weight must be between 0 and 1")
+    prop_line = _number(line, "line")
+    season_average = mean(values)
+    recent_average = mean(values[-recent_window:])
+    projected = (1 - weight) * season_average + weight * recent_average
+    probability = _probability_over(values, prop_line, projected)
+    raw_edge = (
+        calculate_raw_unit_edge(probability, odds) if odds is not None else None
+    )
+    if odds is None and implied_probability is not None:
+        raw_edge = probability - _number(implied_probability, "implied_probability")
+    is_locked = bool(locked) or _game_locked(game_status)
+    reasons = ("GAME_LOCK",) if is_locked else ()
+    return PropProjection(
+        player=player,
+        market=_canonical_market(market),
+        line=prop_line,
+        projected_value=projected,
+        standard_deviation=stdev(values) if len(values) > 1 else 0.0,
+        probability_over=probability,
+        probability_under=1.0 - probability,
+        sample_size=len(values),
+        edge=raw_edge,
+        odds=_number(odds, "odds") if odds is not None else None,
+        side="over",
+        player_id=player_id,
+        game_id=game_id,
+        game_status=game_status,
+        locked=is_locked,
+        season_average=season_average,
+        recent_average=recent_average,
+        line_edge=projected - prop_line,
+        raw_unit_edge=raw_edge if odds is not None else None,
+        eligible=not is_locked,
+        reasons=reasons,
+    )
+
+
+def apply_guardrails(
+    projection: PropProjection,
+) -> GuardrailResult:
+    """Recheck fixed qualification guardrails without applying EV cutoffs."""
+    reasons = list(projection.reasons)
+    if projection.locked or _game_locked(projection.game_status):
+        reasons.append("GAME_LOCK")
+    if projection.sample_size == 0:
+        reasons.append("PLAYER_STATS_UNAVAILABLE")
+    if projection.season_minutes is None:
+        reasons.append("MINUTES_UNAVAILABLE")
+    elif projection.season_minutes < MIN_SEASON_MINUTES and not isclose(
+        projection.season_minutes,
+        MIN_SEASON_MINUTES,
+        rel_tol=1e-12,
+        abs_tol=1e-12,
+    ):
+        reasons.append("LOW_MINUTES")
+    if projection.injury_status in {"out", "doubtful"}:
+        reasons.append("INJURY_OUT")
+    deduped = tuple(dict.fromkeys(reasons))
+    return GuardrailResult(projection, projection.eligible and not deduped, deduped)
+
+
+def _value(leg: Any, key: str, default: Any = None) -> Any:
+    if isinstance(leg, Mapping):
+        return leg.get(key, default)
+    return getattr(leg, key, default)
+
+
+def _normalized_name(value: Any) -> str:
+    ascii_name = (
+        unicodedata.normalize("NFKD", str(value or ""))
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .casefold()
+    )
+    return re.sub(r"[^a-z0-9]", "", ascii_name)
+
+
+def _player_identity(leg: Any) -> str:
+    name = _normalized_name(_value(leg, "player"))
+    if name:
+        return f"name:{name}"
+    player_id = _value(leg, "player_id")
+    if player_id is not None and str(player_id).strip():
+        return f"id:{str(player_id).strip().casefold()}"
+    return ""
+
+
+def _tier_rank(leg: Any) -> int:
+    return 2 if _value(leg, "tier") == "TOP PRIORITY" else 1
+
+
+def _team_identity(leg: Any) -> str:
+    team_id = _value(leg, "team_id")
+    team = team_id if team_id is not None and str(team_id).strip() else _value(leg, "team")
+    return _normalized_name(team)
+
+
+def _cushion(leg: Any) -> float:
+    value = _value(leg, "cushion")
+    if value is None:
+        value = _value(leg, "line_edge")
+    if value is None:
+        return float("-inf")
+    try:
+        return _number(value, "cushion")
+    except ValueError:
+        return float("-inf")
+
+
+def _raw_edge(leg: Any) -> float:
+    edge = _value(leg, "raw_unit_edge")
+    if edge is None:
+        edge = _value(leg, "edge")
+    try:
+        return _number(edge, "raw_unit_edge") if edge is not None else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _eligible_leg(leg: Any) -> bool:
+    return (
+        bool(_value(leg, "eligible", True))
+        and _value(leg, "side", "over") == "over"
+        and not bool(_value(leg, "locked", False))
+        and not _game_locked(_value(leg, "game_status"))
+        and _value(leg, "tier") in {"TOP PRIORITY", "STRONG LEAN"}
+        and bool(_player_identity(leg))
+        and bool(_team_identity(leg))
+    )
+
+
+def build_parlay_tickets(
+    legs: Sequence[Any],
+    *,
+    tickets: int = MAX_PARLAY_TICKETS,
+    min_size: int = MIN_PARLAY_SIZE,
+    max_size: int = MAX_PARLAY_SIZE,
+    max_players_per_team: int = MAX_PLAYERS_PER_TEAM,
+) -> tuple[ParlayTicket, ...]:
+    """Build disjoint adaptive tickets, honoring priority and team limits."""
+    if min_size < 1 or max_size < min_size:
+        raise ValueError("parlay sizes must satisfy 1 <= min_size <= max_size")
+    if max_players_per_team < 1:
+        raise ValueError("max_players_per_team must be at least 1")
+    ticket_count = min(MAX_PARLAY_TICKETS, max(0, int(tickets)))
+    size_limit = min(MAX_PARLAY_SIZE, max_size)
+    min_size = max(MIN_PARLAY_SIZE, min_size)
+    max_players_per_team = min(MAX_PLAYERS_PER_TEAM, max_players_per_team)
+
+    best_by_player: dict[str, tuple[int, Any]] = {}
+    for index, leg in enumerate(legs):
+        if not _eligible_leg(leg):
+            continue
+        identity = _player_identity(leg)
+        current = best_by_player.get(identity)
+        if current is None or (
+            _tier_rank(leg), _cushion(leg), _raw_edge(leg)
+        ) > (
+            _tier_rank(current[1]), _cushion(current[1]), _raw_edge(current[1])
+        ):
+            best_by_player[identity] = (index, leg)
+    ranked = sorted(
+        best_by_player.values(),
+        key=lambda item: (
+            -_tier_rank(item[1]),
+            -_cushion(item[1]),
+            -_raw_edge(item[1]),
+            item[0],
+        ),
+    )
+
+    output: list[ParlayTicket] = []
+    used_players: set[str] = set()
+    for _ in range(ticket_count):
+        remaining = [
+            leg for _, leg in ranked
+            if _player_identity(leg) not in used_players
+        ]
+        top = [leg for leg in remaining if _value(leg, "tier") == "TOP PRIORITY"]
+        strong = [leg for leg in remaining if _value(leg, "tier") == "STRONG LEAN"]
+
+        def fit_team_limit(candidates: Sequence[Any]) -> list[Any]:
+            selected: list[Any] = []
+            counts: dict[str, int] = {}
+            for candidate in candidates:
+                team = _team_identity(candidate)
+                if not team:
+                    continue
+                if counts.get(team, 0) >= max_players_per_team:
+                    continue
+                selected.append(candidate)
+                counts[team] = counts.get(team, 0) + 1
+                if len(selected) >= size_limit:
+                    break
+            return selected
+
+        selected = fit_team_limit(top)
+        if len(top) < min_size:
+            selected = fit_team_limit([*top, *strong])
+        if len(selected) < min_size:
+            break
+        output.append(
+            ParlayTicket(
+                ticket_number=len(output) + 1,
+                legs=tuple(selected),
+                size=len(selected),
+                combined_raw_unit_edge=sum(_raw_edge(leg) for leg in selected),
+            )
+        )
+        used_players.update(_player_identity(leg) for leg in selected)
+    return tuple(output)
+
+
+def select_zero_overlap_parlay(
+    legs: Sequence[Any],
+    requested_size: int | None = None,
+    *,
+    min_size: int = MIN_PARLAY_SIZE,
+    max_size: int = MAX_PARLAY_SIZE,
+    player_key: str = "player",
+) -> ParlayResult:
+    """Compatibility wrapper producing at most one qualifying ticket."""
+    del player_key
+    size = min(MAX_PARLAY_SIZE, requested_size or max_size)
+    selected = build_parlay_tickets(
+        legs,
+        tickets=1,
+        min_size=min_size,
+        max_size=size,
+    )
+    available = len(
+        {
+            _player_identity(leg)
+            for leg in legs
+            if _eligible_leg(leg)
+        }
+    )
+    if not selected:
+        return ParlayResult(
+            (),
+            min(size, available),
+            available,
+            False,
+            "INSUFFICIENT_QUALIFYING_LEGS",
+        )
+    ticket = selected[0]
+    return ParlayResult(ticket.legs, ticket.size, available, True)
+
+
+__all__ = [
+    "ALT_MAX_NEGATIVE_ODDS",
+    "DEFAULT_HOME_FACTOR",
+    "MAIN_MAX_NEGATIVE_ODDS",
+    "MAX_PARLAY_SIZE",
+    "MAX_PARLAY_TICKETS",
+    "MAX_PLAYERS_PER_TEAM",
+    "MAX_PACE_FACTOR",
+    "MIN_PARLAY_SIZE",
+    "MIN_PACE_FACTOR",
+    "MIN_SEASON_MINUTES",
+    "RECENT_GAMES",
+    "RECENT_WEIGHT",
+    "SEASON_WEIGHT",
+    "STAT_THRESHOLDS",
+    "GuardrailResult",
+    "ParlayResult",
+    "ParlayTicket",
+    "PropProjection",
+    "apply_guardrails",
+    "best_odds_offer",
+    "build_parlay_tickets",
+    "calculate_raw_unit_edge",
+    "project_player_prop",
+    "project_prop",
+    "select_zero_overlap_parlay",
+]
