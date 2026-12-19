@@ -1,8 +1,9 @@
 # NBA player props
 
 The pipeline uses Eastern calendar dates, not UTC dates, to isolate a slate.
-It uses today's NBA games if any are scheduled today; otherwise it selects the
-next date with games. Games that have started are locked and must not generate
+It queries ESPN's standard daily scoreboards for today and tomorrow, preferring
+today's games. If ESPN is unavailable, The Odds API events endpoint (queried
+with `apiKey` only) supplies the slate. Games that have started are locked and must not generate
 new recommendations.
 
 ## Running
@@ -16,9 +17,15 @@ history is `data/daily_props_log.csv`.
 
 ## Projections and qualification
 
-For each statistic the baseline is 60% of the current season's per-game
+The preceding 14 Eastern calendar days are fetched individually from ESPN's
+daily scoreboard; completed games' summaries supply points, rebounds, assists,
+made threes, minutes, pace, and defensive allowance. No bulk season schedule
+or athlete gamelog is required. The legacy `season_*` fields describe this
+rolling window, not a full season.
+
+For each statistic the baseline is 60% of the available 14-day per-game
 average plus 40% of the last seven games' per-game average (or all available
-games when fewer than seven have been played). The baseline is multiplied by:
+games when fewer than seven are available). The baseline is multiplied by:
 
 1. The opponent's per-game allowance for that statistic divided by the league
    average allowance for that statistic.
@@ -29,7 +36,10 @@ games when fewer than seven have been played). The baseline is multiplied by:
 When a provider's pace is unavailable, the box-score approximation of team
 possessions is `FGA - offensive rebounds + turnovers + 0.44 * FTA`; the
 game's pace is the average of both teams' possessions. Missing or stale input
-should not be mistaken for a strong recommendation.
+should not be mistaken for a strong recommendation. Provider outages are
+audited and unsupported picks are omitted without failing the run. If a
+logged game's summary is unavailable, grading is deferred. Invalid persisted
+inputs, missing configuration, and publication failures still fail explicitly.
 
 Only FanDuel overs are considered. Main markets must be priced at -135 or
 better; alternate markets must be -185 or better. For each player and

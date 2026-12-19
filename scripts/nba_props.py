@@ -129,7 +129,8 @@ def _grade_inputs(
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
         if not isinstance(summary, Mapping):
-            raise PipelineError("Unable to fetch a logged game")
+            print(f"NBA props: logged game {game_id} unavailable; grading deferred", file=sys.stderr)
+            continue
         status, is_final = _summary_status(summary)
         boxscores[game_id] = summary
         games.append({"game_id": game_id, "status": status})
@@ -323,7 +324,7 @@ def main() -> int:
         now = datetime.now(timezone.utc)
         today = now.astimezone(EASTERN).date()
         rows = _read_log()
-        slate = nba_data.select_slate_date(today)
+        slate = nba_data.select_slate_date(today, api_key=secret)
         logged_ids = _logged_game_ids(rows, today)
         data = nba_data.acquire_nba_data(
             slate, api_key=secret, logged_game_ids=logged_ids
@@ -333,7 +334,6 @@ def main() -> int:
             or data.get("target_date") != slate.isoformat()
             or not isinstance(data.get("schedule"), Mapping)
             or not isinstance(data.get("games"), list)
-            or not data["games"]
             or not isinstance(data.get("odds_events"), list)
             or not isinstance(data.get("boxscores"), Mapping)
             or not isinstance(data.get("api_audit"), list)
@@ -341,30 +341,9 @@ def main() -> int:
         ):
             raise PipelineError("Invalid slate acquisition response")
         errors = data.get("errors") or []
-        critical_errors = [
-            error for error in errors
-            if str(error).startswith(("schedule:", "odds_events:"))
-            or any(str(error).startswith(f"historical_boxscore:{game_id}:") for game_id in logged_ids)
-        ]
-        if critical_errors:
-            raise PipelineError("Schedule, odds, or logged-game acquisition failed")
-        if data.get("odds_events") and not data.get("event_odds") and any(
-            str(error).startswith("event_odds:") for error in errors
-        ):
-            raise PipelineError("Event odds are unavailable")
+        if errors:
+            print("NBA props: provider data incomplete; see API audit", file=sys.stderr)
         if data.get("odds_offers"):
-            if data.get("season_schedule_status") != "success":
-                raise PipelineError("Season schedule is unavailable")
-            if data.get("season_boxscores_status") != "success":
-                raise PipelineError("Season matchup samples are incomplete")
-            if data.get("injuries") is None or any(str(error).startswith("injuries:") for error in errors):
-                raise PipelineError("Injury data is unavailable")
-            if not data.get("team_stats") and any(str(error).startswith("team_stats:") for error in errors):
-                raise PipelineError("Team statistics are unavailable")
-            if data.get("player_history_status") == "unavailable" and any(
-                str(error).startswith(("roster:", "player_gamelog:")) for error in errors
-            ):
-                raise PipelineError("Player histories are unavailable")
             predictions = _project(data, now)
         else:
             predictions = []

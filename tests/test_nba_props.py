@@ -138,23 +138,54 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertEqual(nba_props._read_log()[0]["result"], "WIN")
         self.assertNotIn("Test Player", self.report.read_text(encoding="utf-8"))
 
-    def test_partial_failures_allow_valid_picks_but_injury_failure_is_fatal(self):
+    def test_partial_provider_failures_omit_unsupported_picks_without_aborting(self):
         _, day, data = slate_fixture()
         data["errors"] = ["player_gamelog:unrelated:unavailable", "team_stats:other:unavailable"]
         result, _ = self.run_pipeline(day, data)
         self.assertEqual(result, 0)
         self.assertIn("Test Player", self.report.read_text(encoding="utf-8"))
-        original = self.report.read_bytes()
+        data["season_schedule_status"] = "partial"
         data["season_boxscores_status"] = "partial"
         result, _ = self.run_pipeline(day, data)
-        self.assertEqual(result, 1)
-        self.assertEqual(self.report.read_bytes(), original)
-        data["season_boxscores_status"] = "success"
+        self.assertEqual(result, 0)
+        self.assertIn("Test Player", self.report.read_text(encoding="utf-8"))
         data["injuries"] = None
         data["errors"].append("injuries:unavailable")
         result, _ = self.run_pipeline(day, data)
-        self.assertEqual(result, 1)
-        self.assertEqual(self.report.read_bytes(), original)
+        self.assertEqual(result, 0)
+        self.assertNotIn("Test Player", self.report.read_text(encoding="utf-8"))
+
+    def test_empty_slate_and_failed_odds_are_nonfatal(self):
+        _, day, data = slate_fixture()
+        data.update(games=[], odds_events=[], odds_offers=[])
+        data["errors"] = ["schedule:unavailable", "odds_events:unavailable"]
+        result, _ = self.run_pipeline(day, data)
+        self.assertEqual(result, 0)
+        self.assertTrue(self.report.exists())
+
+    def test_all_provider_timeouts_still_publish_an_empty_report(self):
+        with patch.object(nba_props.nba_data, "_http_json", side_effect=TimeoutError), \
+             patch.object(nba_props.nba_data.time, "sleep"), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            result = nba_props.main()
+        self.assertEqual(result, 0)
+        self.assertTrue(self.report.exists())
+        self.assertEqual(nba_props._read_log(), [])
+
+    def test_unavailable_logged_summary_defers_grading(self):
+        _, day, data = slate_fixture()
+        row = {
+            "game_id": "old", "game_date": (day - timedelta(days=1)).isoformat(),
+            "player": "Test Player", "market": "points", "line": "20.5",
+        }
+        with self.log.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=nba_props.nba_reporting.CSV_FIELDS)
+            writer.writeheader()
+            writer.writerow(row)
+        with patch.object(nba_props.nba_data, "fetch_boxscore", return_value=None):
+            result, _ = self.run_pipeline(day, data)
+        self.assertEqual(result, 0)
+        self.assertEqual(nba_props._read_log()[0]["result"], "")
 
     def test_scheduled_event_without_offers_needs_no_projection_inputs(self):
         _, day, data = slate_fixture()
