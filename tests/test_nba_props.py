@@ -201,7 +201,8 @@ class PropsIntegrationTests(unittest.TestCase):
         now, _, data = slate_fixture()
         original = data["player_history"]["7"]
         original["team"] = None
-        for player_id, name, team_id in (("8", "Player Two", "1"), ("9", "Player Three", "2")):
+        for index in range(14):
+            player_id, name, team_id = str(index + 8), f"Player {index}", str(index + 3)
             player = {
                 **original, "player_id": player_id, "player": name, "team_id": team_id,
                 "team": "AAA" if team_id == "1" else "BBB",
@@ -211,18 +212,29 @@ class PropsIntegrationTests(unittest.TestCase):
                 ],
             }
             data["player_history"][player_id] = player
-            data["odds_offers"].append({**data["odds_offers"][0], "player": name})
+            game_id = f"game{index + 2}"
+            data["games"].append({
+                **data["games"][0], "game_id": game_id,
+                "home_team": {"team_id": team_id, "abbreviation": f"T{index}"},
+            })
+            data["matchup_context"][game_id] = {
+                team_id: data["matchup_context"]["game1"]["1"],
+            }
+            data["odds_offers"].append({**data["odds_offers"][0], "player": name, "game_id": game_id})
         data["matchup_context"]["game1"]["2"] = {
             **data["matchup_context"]["game1"]["1"], "is_home": False,
         }
         picks = nba_props._project(data, now)
-        tickets = nba_props.nba_projection.build_parlay_tickets(picks)
-        self.assertEqual(len(tickets), 1)
-        self.assertEqual(len(tickets[0].legs), 3)
+        tickets = nba_props.nba_projection.build_zero_overlap_tickets(picks)
+        self.assertEqual([ticket.size for ticket in tickets], [4, 5, 6])
         report = nba_props.nba_reporting.generate_markdown_report(
             picks, parlays=tickets, generated_at=now
         )
-        self.assertIn("Player Three", report)
+        self.assertIn("Player 13", report)
+        self.assertIn("4-Leg Core", report)
+        self.assertIn("5-Leg Matchup", report)
+        self.assertIn("6-Leg Max Payout", report)
+        self.assertIn("| Tip-Off ET | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |", report)
 
     def test_boxscore_rows_do_not_duplicate_season_history(self):
         now, _, data = slate_fixture()
@@ -235,6 +247,24 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertEqual(picks[0]["sample_size"], 8)
         self.assertEqual(picks[0]["season_average"], 30)
         self.assertEqual(picks[0]["season_minutes"], 32)
+
+    def test_pra_flows_from_offer_through_complete_matchup_context(self):
+        now, _, data = slate_fixture()
+        for row in data["player_history"]["7"]["season_history"]:
+            row["stats"]["assists"] = 8
+        context = data["matchup_context"]["game1"]["1"]
+        context["defensive_allowance"].update(rebounds=45, assists=25)
+        context["league_defensive_allowance"]["assists"] = 25
+        context["defensive_allowance_available"].update(rebounds=True, assists=True)
+        data["odds_offers"] = [{
+            **data["odds_offers"][0], "market": "player_points_rebounds_assists", "line": 30.5,
+        }]
+        picks = nba_props._project(data, now)
+        self.assertEqual(len(picks), 1)
+        self.assertEqual(picks[0]["market"], "pra")
+        self.assertAlmostEqual(picks[0]["projected_value"], 51)
+        context["defensive_allowance_available"]["assists"] = False
+        self.assertEqual(nba_props._project(data, now), [])
 
     def test_provider_exception_does_not_expose_key_or_replace_report(self):
         _, day, _ = slate_fixture()

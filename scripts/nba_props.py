@@ -28,10 +28,12 @@ MARKETS = {
     "player_rebounds": "player_rebounds",
     "player_assists": "player_assists",
     "player_threes": "player_threes",
+    "player_points_rebounds_assists": "player_pra",
     "player_points_alternate": "player_points",
     "player_rebounds_alternate": "player_rebounds",
     "player_assists_alternate": "player_assists",
     "player_threes_alternate": "player_threes",
+    "player_points_rebounds_assists_alternate": "player_pra",
 }
 
 
@@ -230,6 +232,16 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
         allowances = context.get("defensive_allowance")
         league_allowances = context.get("league_defensive_allowance")
         availability = context.get("defensive_allowance_available")
+        if category == "pra":
+            components = ("points", "rebounds", "assists")
+            if not all(
+                isinstance(values, Mapping) and all(values.get(key) is not None for key in components)
+                for values in (allowances, league_allowances)
+            ) or not isinstance(availability, Mapping) or not all(availability.get(key) for key in components):
+                continue
+            allowances = {**allowances, "pra": sum(allowances[key] for key in components)}
+            league_allowances = {**league_allowances, "pra": sum(league_allowances[key] for key in components)}
+            availability = {**availability, "pra": True}
         if (
             not context.get("pace_available")
             or not isinstance(availability, Mapping)
@@ -250,6 +262,7 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
             "league_pace": data.get("league_pace"),
             "defensive_allowance": allowances.get(category),
             "league_defensive_allowance": league_allowances.get(category),
+            "defensive_allowance_available": availability,
         }
         best = None
         for offer in offers:
@@ -259,7 +272,9 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
                 )
             except (ValueError, TypeError, KeyError):
                 continue
-            if projection.eligible and (best is None or projection.cushion > best.cushion):
+            if nba_projection.zero_overlap_eligible(projection) and (
+                best is None or nba_projection.zero_overlap_rank(projection) > nba_projection.zero_overlap_rank(best)
+            ):
                 best = projection
         if best is None:
             continue
@@ -274,7 +289,7 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
         opponent = next((team for team in teams if str(team.get("team_id")) != str(player["team_id"])), {})
         item["opponent"] = opponent.get("abbreviation") or opponent.get("name")
         predictions.append(item)
-    return predictions
+    return sorted(predictions, key=nba_projection.zero_overlap_rank, reverse=True)
 
 
 def _publish(
@@ -289,7 +304,7 @@ def _publish(
         if game.get("game_id") and _upcoming(game, now)
     }
     predictions = [row for row in predictions if str(row.get("game_id")) in live_games]
-    tickets = nba_projection.build_parlay_tickets(predictions)
+    tickets = nba_projection.build_zero_overlap_tickets(predictions)
     audit = _safe_audit(data.get("api_audit"), secret)
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)

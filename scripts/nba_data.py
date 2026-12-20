@@ -40,10 +40,12 @@ DEFAULT_PROP_MARKETS = (
     "player_rebounds",
     "player_assists",
     "player_threes",
+    "player_points_rebounds_assists",
     "player_points_alternate",
     "player_rebounds_alternate",
     "player_assists_alternate",
     "player_threes_alternate",
+    "player_points_rebounds_assists_alternate",
 )
 
 JsonFetcher = Callable[[str, Mapping[str, str] | None, float], Any]
@@ -1151,6 +1153,7 @@ def _boxscore_team_game_metrics(
         )
         metrics[team_id] = {
             "pace": combined_pace,
+            "points_for": totals.get("points"),
             "points": allowed["points"] if "points" in allowed else None,
             "rebounds": allowed["rebounds"] if "rebounds" in allowed else None,
             "assists": allowed["assists"] if "assists" in allowed else None,
@@ -1506,9 +1509,16 @@ def acquire_nba_data(
                 team_defense[team_id][category] = sum(samples) / len(samples)
                 team_defense_samples[team_id][category] = len(samples)
         if team_id in boxscore_team_samples:
+            scoring_samples = [
+                item["points_for"] for item in boxscore_team_samples[team_id]
+                if item.get("points_for") is not None
+            ]
             team_stats[team_id] = {
                 "pace": pace_value, "defensive_allowance": dict(team_defense[team_id]),
                 "sample_size": len(boxscore_team_samples[team_id]),
+                "points_for": (
+                    sum(scoring_samples) / len(scoring_samples) if scoring_samples else None
+                ),
             }
 
     league_pace_coverage = {
@@ -1600,6 +1610,25 @@ def acquire_nba_data(
                 "league_defensive_allowance_coverage": league_defensive_allowance_coverage,
                 "matchup_data_complete": pace_available and all(defense_available.values()),
             }
+            context = matchup_context[game_id][str(team_id)]
+            offense = (team_stats.get(team_id) or {}).get("points_for")
+            opponent_offense = (team_stats.get(opponent_id) or {}).get("points_for")
+            own_allowed = team_defense.get(team_id, {}).get("points")
+            pace_ratio = (
+                (team_paces[team_id] + team_paces[opponent_id]) / (2 * league_pace)
+                if pace_available and league_pace else None
+            )
+            context["team_total_proxy"] = (
+                (offense + allowed["points"]) / 2 * pace_ratio
+                if offense is not None and allowed["points"] is not None and pace_ratio is not None
+                else None
+            )
+            context["opponent_total_proxy"] = (
+                (opponent_offense + own_allowed) / 2 * pace_ratio
+                if opponent_offense is not None and own_allowed is not None and pace_ratio is not None
+                else None
+            )
+            context["league_team_total"] = league_defensive_allowance["points"]
 
     if historical_schedule is None:
         season_schedule_status = "unavailable"

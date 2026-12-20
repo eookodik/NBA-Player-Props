@@ -43,6 +43,9 @@ jobs:
           key: ${{ runner.os }}-nba-espn-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-nba-espn-
+      - name: Run tests
+        if: steps.schedule.outputs.run == 'true'
+        run: python -m unittest discover -s tests -q
       - name: Collect and grade props
         if: steps.schedule.outputs.run == 'true'
         env:

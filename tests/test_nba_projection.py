@@ -6,7 +6,10 @@ from scripts.nba_projection import (
     _tier_for,
     apply_guardrails,
     build_parlay_tickets,
+    build_zero_overlap_tickets,
     project_player_prop,
+    zero_overlap_eligible,
+    zero_overlap_rank,
 )
 
 
@@ -364,6 +367,72 @@ class ParlayTests(unittest.TestCase):
         for leg in legs:
             leg["best_offer"] = {"bookmaker": "FanDuel"}
         self.assertEqual(build_parlay_tickets(legs), ())
+
+
+class DedicatedParlayTests(unittest.TestCase):
+    def leg(self, index=0, **changes):
+        return {
+            "player": f"Player {index}", "team": f"T{index % 8}",
+            "tier": "TOP PRIORITY", "eligible": True, "side": "over",
+            "market": "points", "line": 20.5, "line_edge": 5,
+            "probability_over": 0.70, "projected_minutes": 34,
+            "points_floor": 20, "rebounds_floor": 5, "assists_floor": 4,
+            "pace_factor": 1, "usage_proxy": 1,
+            **changes,
+        }
+
+    def test_exact_sizes_and_normalized_names_never_overlap(self):
+        legs = [self.leg(index) for index in range(15)]
+        legs.append(self.leg(0, player="Player-0", player_id="different-id", market="rebounds"))
+        tickets = build_zero_overlap_tickets(legs)
+        self.assertEqual([ticket.size for ticket in tickets], [4, 5, 6])
+        self.assertEqual([ticket.name for ticket in tickets], ["4-Leg Core", "5-Leg Matchup", "6-Leg Max Payout"])
+        names = [leg["player"].replace("-", " ").lower() for ticket in tickets for leg in ticket.legs]
+        self.assertEqual(len(set(names)), 15)
+        for ticket in tickets:
+            self.assertTrue(all(sum(leg["team"] == other["team"] for other in ticket.legs) <= 2 for leg in ticket.legs))
+
+    def test_thresholds_and_low_floor_role_center_fail_closed(self):
+        self.assertTrue(zero_overlap_eligible(self.leg(probability_over=0.64, projected_minutes=30)))
+        for changes in (
+            {"probability_over": 0.639999}, {"probability_over": None},
+            {"probability_over": float("nan")}, {"projected_minutes": 29.999},
+            {"points_floor": 15.49}, {"points_floor": None}, {"line": 14.5},
+            {"player": "Daniel Gafford", "market": "rebounds", "projected_minutes": 24, "rebounds_floor": 8},
+        ):
+            with self.subTest(changes=changes):
+                self.assertFalse(zero_overlap_eligible(self.leg(**changes)))
+        self.assertTrue(zero_overlap_eligible(self.leg(points_floor=10, rebounds_floor=8, line=14.5)))
+        self.assertTrue(zero_overlap_eligible(self.leg(points_floor=10, assists_floor=8)))
+
+    def test_shootout_primary_star_boost_and_blowout_penalty(self):
+        neutral = self.leg(team_total_proxy=112, opponent_total_proxy=112, league_team_total=112)
+        shootout = {**neutral, "pace_factor": 1.08, "team_total_proxy": 125, "opponent_total_proxy": 124}
+        self.assertGreater(zero_overlap_rank(shootout), zero_overlap_rank(neutral))
+        role = {**shootout, "usage_proxy": 0.4}
+        self.assertGreater(zero_overlap_rank(shootout), zero_overlap_rank(role))
+        self.assertLess(zero_overlap_rank({**role, "opponent_total_proxy": 100}), zero_overlap_rank(role))
+
+    def test_insufficient_players_do_not_shorten_or_weaken_tickets(self):
+        self.assertEqual(build_zero_overlap_tickets([self.leg(i) for i in range(3)]), ())
+        tickets = build_zero_overlap_tickets([self.leg(i) for i in range(8)])
+        self.assertEqual([ticket.size for ticket in tickets], [4])
+        self.assertEqual(build_zero_overlap_tickets([self.leg(i, team="same") for i in range(15)]), ())
+
+    def test_pra_projects_sum_and_requires_every_component(self):
+        rows = _history([24] * 8)
+        target = _target()
+        target["defensive_allowance"]["pra"] = 29
+        target["league_defensive_allowance"]["pra"] = 29
+        target["defensive_allowance_available"]["pra"] = True
+        offer = _offer(20.5, market="player_points_rebounds_assists")
+        projection = project_player_prop(_player(), "pra", rows, target, line=20.5, odds_offers=[offer])
+        self.assertTrue(projection.eligible)
+        self.assertEqual(projection.projected_value, 33)
+        for row in rows:
+            del row["stats"]["assists"]
+        missing = project_player_prop(_player(), "pra", rows, target, line=20.5, odds_offers=[offer])
+        self.assertFalse(missing.eligible)
 
 
 if __name__ == "__main__":

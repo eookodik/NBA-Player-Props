@@ -53,6 +53,7 @@ always check the line and odds shown in the report before placing a bet.
 | Rebounds | 4.5 | 1.3 | 2.0 |
 | Assists | 3.5 | 1.2 | 1.8 |
 | Made threes | 1.5 | 0.65 | 1.0 |
+| PRA (points + rebounds + assists) | 20.5 | 4.0 | 6.0 |
 
 Players averaging fewer than 24 minutes, players listed Out or Doubtful, and
 started games are excluded (`LOW_MINUTES`, `INJURY_OUT`, and `GAME_LOCK`).
@@ -60,13 +61,36 @@ The thresholds are applied to unrounded values, not the displayed rounding.
 Statistics and injury feeds can be incomplete or delayed; no projection is a
 guarantee.
 
-## Adaptive zero-overlap tickets
+## Dedicated zero-overlap tickets
 
-Tickets contain three to seven qualifying legs. Top priority plays are used
-first; strong leans fill a ticket only when fewer than three top priority
-players are available. A ticket is omitted rather than filled with weaker
-plays. At most three tickets are produced, with no player repeated within or
-across tickets and no more than two players from one team per ticket.
+The report allocates exactly **4-Leg Core**, **5-Leg Matchup**, and
+**6-Leg Max Payout**, in that order. Every play must have an unrounded model
+Hit Estimate of at least 64%, positive projection edge, and 30+ projected
+minutes. This primary-minutes filter excludes low-minute role centers such as
+Daniel Gafford based on their data, not a name blacklist.
+
+Scoring floors below 15.5 (and Points lines below 15.5) are excluded unless
+the player has an 8+ rebound or assist floor. Floors are the empirical lower
+20th-percentile observation in the available rolling history, not guaranteed
+minimums. PRA sums all three statistics per game and their defensive allowances;
+it requires all three components.
+
+Ranking combines hit chance, projection cushion divided by line, pace, and
+team-total proxies. Historical team scoring and opponent points allowed,
+averaged and pace-adjusted, supply team-total proxies. A primary-star boost
+requires 30+ minutes, `(points + 2 * assists) / minutes >= 0.8`, above-league
+pace, and an above-league team-total proxy. A proxy scoring gap of 12+ penalizes
+blowout exposure, more heavily for non-primary players. Missing optional
+environment proxies receive no boost; no separate lineup feed is required.
+These are heuristics, not confirmed starters, sportsbook Over totals, or a
+calibrated usage percentage. DET @ BOS is boosted only when its data supports it.
+
+There is no repeated player within or across tickets, and at most two players
+from one team per ticket. Insufficient qualifying players produce an explicit
+unavailable message, never a shortened or weaker ticket. The full individual
+table retains all qualifying markets, ordered by ranking; ticket tables use ET
+tip-off order. Max Payout names the six-leg format, not an optimized or promised
+payout. Hit Estimate is an uncalibrated normal-model probability, not a guarantee.
 
 The log preserves a selection once its game starts and grades completed games
 against the final box score. The audit reports live odds availability and the

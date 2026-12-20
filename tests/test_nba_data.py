@@ -111,6 +111,7 @@ class NbaDataTests(unittest.TestCase):
         self.assertEqual(stats[0]["stats"]["threes"], 3)
         self.assertEqual(stats[0]["stats"]["3pt_attempted"], 8)
         self.assertEqual(derived["1"]["points"], 15)
+        self.assertEqual(derived["1"]["points_for"], 19)
         self.assertEqual(derived["1"]["threes"], 2)
         self.assertIsNotNone(derived["1"]["pace"])
 
@@ -396,6 +397,9 @@ class NbaDataTests(unittest.TestCase):
         self.assertTrue(context["pace_available"])
         self.assertEqual(context["defensive_allowance"]["points"], 19)
         self.assertEqual(context["defensive_allowance"]["rebounds"], 5)
+        self.assertEqual(context["team_total_proxy"], 19)
+        self.assertEqual(context["opponent_total_proxy"], 19)
+        self.assertEqual(context["league_team_total"], 19)
         self.assertEqual(result["season_schedule_status"], "partial")
         self.assertEqual(result["season_boxscores_status"], "partial")
         self.assertEqual(result["team_stats"]["1"]["sample_size"], 1)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import os
 import tempfile
+import unicodedata
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, time, timezone
 from pathlib import Path
@@ -737,34 +738,28 @@ def _prop_sort_key(row: Mapping[str, Any]) -> tuple[datetime, str, str]:
 
 def _prop_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     lines = [
-        "| Tip-off (ET) | Matchup | Player | Prop | Line | Projection | Edge (projection−line) | Raw-unit edge | Odds | Tier | Grade |",
-        "|---|---|---|---|---:|---:|---:|---:|---:|---|---|",
+        "| Tip-Off ET | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |",
+        "|---|---|---|---:|---:|---:|---:|---|",
     ]
-    for row in sorted(rows, key=_prop_sort_key):
+    for row in rows:
         _, when = _display_time(row)
-        matchup = " vs ".join(
-            part for part in (_md(row.get("team")), _md(row.get("opponent"))) if part
-        )
         prop = _display_market(row.get("market"))
         side = _text(row.get("side"))
         if side:
-            prop = f"{prop} {side.title()}"
-        grade = _text(row.get("result"))
+            prop = f"{prop} {side.title()} {_display_value(row.get('line'))}"
+        probability = _numeric(row.get("probability_over") or row.get("probability"))
         lines.append(
             "| "
             + " | ".join(
                 (
                     when,
-                    matchup or "—",
                     _md(row.get("player")) or "—",
                     prop or "—",
-                    _display_value(row.get("line")) or "—",
+                    _md(row.get("odds")) or "—",
                     _display_value(row.get("projection")) or "—",
                     _display_value(row.get("edge")) or "—",
-                    _display_value(row.get("raw_unit_edge")) or "—",
-                    _md(row.get("odds")) or "—",
+                    f"{probability:.1%}" if probability is not None else "—",
                     _md(row.get("tier")) or "—",
-                    _md(grade) or "—",
                 )
             )
             + " |"
@@ -853,13 +848,10 @@ def generate_markdown_report(
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=NEW_YORK)
     all_rows = [_normalise_prediction(record) for record in _records(predictions)]
-    rows = sorted(
-        (
-            row for row in all_rows
-            if not _is_started(row, timestamp) and not _is_unavailable(row)
-        ),
-        key=_prop_sort_key,
-    )
+    rows = [
+        row for row in all_rows
+        if not _is_started(row, timestamp) and not _is_unavailable(row)
+    ]
     grading_rows = [
         _normalise_prediction(record)
         for record in _records(history if history is not None else predictions)
@@ -881,7 +873,16 @@ def generate_markdown_report(
         lines.extend(
             [f"Historical grading: {wins}–{losses}–{pushes} from {len(graded)} settled props.", ""]
         )
-    lines.extend(["## Adaptive Zero-Overlap Prop Parlays", ""])
+    lines.extend([
+        "## Zero-Overlap NBA Player Prop Parlays", "",
+        "Hit Estimate >= 64%; 30+ projected minutes; low scoring floors excluded unless "
+        "backed by 8+ rebound/assist floors. Ranked by model edge and game environment "
+        "using box-score usage, pace, and team-total proxies (not sportsbook totals or confirmed lineups).",
+        "",
+        "No player repeats within or across tickets. Max Payout describes the six-leg format, "
+        "not a guaranteed payout or outcome. Hit estimates are model estimates, not guarantees.",
+        "",
+    ])
     accepted: list[dict[str, Any]] = []
     players_in_tickets: set[str] = set()
     for ticket in _parlay_rows(parlays):
@@ -891,8 +892,8 @@ def generate_markdown_report(
         if isinstance(legs, Sequence) and not isinstance(legs, (str, bytes)):
             leg_rows = [_parlay_leg_mapping(leg) for leg in legs]
             players = [
-                _key(row.get("player_id") or row.get("player"))
-                for row in leg_rows
+                "".join(char for char in unicodedata.normalize("NFKD", _key(row.get("player"))) if char.isalnum())
+                or _key(row.get("player_id")) for row in leg_rows
             ]
             teams = [_key(row.get("team")) for row in leg_rows]
             eligible = (
@@ -910,13 +911,29 @@ def generate_markdown_report(
             eligible = eligible and all(
                 team == "" or teams.count(team) <= 2 for team in set(teams)
             )
+            if ticket.get("name"):
+                required_size = {"4-Leg Core": 4, "5-Leg Matchup": 5, "6-Leg Max Payout": 6}.get(ticket["name"])
+                eligible = eligible and len(leg_rows) == required_size and all(
+                    (probability := _numeric(row.get("probability_over"))) is not None
+                    and 0.64 <= probability <= 1 for row in leg_rows
+                )
             if eligible and len(accepted) < 3:
                 ticket = dict(ticket)
                 ticket["legs"] = leg_rows
                 accepted.append(ticket)
                 players_in_tickets.update(players)
-    if not accepted:
-        lines.extend(["No tickets available.", ""])
+    dedicated = {ticket.get("name"): ticket for ticket in accepted if ticket.get("name")}
+    if dedicated or not accepted:
+        for name in ("4-Leg Core", "5-Leg Matchup", "6-Leg Max Payout"):
+            lines.extend([f"### {name}", ""])
+            ticket = dedicated.get(name)
+            if ticket is None:
+                lines.extend(_prop_table([]))
+                lines.append("")
+                lines.extend(["Unavailable: insufficient qualifying unique players under the team limit.", ""])
+            else:
+                lines.extend(_prop_table(sorted(ticket["legs"], key=_prop_sort_key)))
+                lines.append("")
     else:
         for index, ticket in enumerate(accepted, 1):
             legs = ticket["legs"]
@@ -925,15 +942,16 @@ def generate_markdown_report(
             lines.extend(_prop_table(legs))
             lines.append("")
 
-    lines.extend(["## Top Individual Player Prop Plays", ""])
+    lines.extend(["## Top Individual NBA Player Prop Plays", ""])
     individual_plays = [
         row for row in rows
         if _key(row.get("tier")) in {_key("TOP PRIORITY"), _key("STRONG LEAN")}
     ]
     if individual_plays:
-        # A single table keeps tip-off ordering chronological across tiers.
         lines.extend(_prop_table(individual_plays))
     else:
+        lines.extend(_prop_table([]))
+        lines.append("")
         lines.append("No plays available.")
     lines.append("")
 

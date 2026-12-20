@@ -29,7 +29,10 @@ STAT_THRESHOLDS: dict[str, tuple[float, float, float]] = {
     "rebounds": (4.5, 1.3, 2.0),
     "assists": (3.5, 1.2, 1.8),
     "threes": (1.5, 0.65, 1.0),
+    "pra": (20.5, 4.0, 6.0),
 }
+ZERO_OVERLAP_TICKETS = ((4, "4-Leg Core"), (5, "5-Leg Matchup"), (6, "6-Leg Max Payout"))
+MIN_HIT_ESTIMATE = 0.64
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,13 @@ class PropProjection:
     reasons: tuple[str, ...] = ()
     injury_status: str | None = None
     best_offer: Mapping[str, Any] | None = None
+    points_floor: float | None = None
+    rebounds_floor: float | None = None
+    assists_floor: float | None = None
+    usage_proxy: float | None = None
+    team_total_proxy: float | None = None
+    opponent_total_proxy: float | None = None
+    league_team_total: float | None = None
 
     @property
     def cushion(self) -> float | None:
@@ -102,6 +112,7 @@ class ParlayTicket:
     legs: tuple[Any, ...]
     size: int
     combined_raw_unit_edge: float
+    name: str | None = None
 
 
 def _number(value: Any, name: str) -> float:
@@ -122,6 +133,7 @@ def _canonical_market(value: Any) -> str:
     key = _key(value)
     key = key.removeprefix("player_").removesuffix("_alternate")
     aliases = {
+        "points_rebounds_assists": "pra",
         "pts": "points",
         "point": "points",
         "reb": "rebounds",
@@ -142,6 +154,9 @@ def _canonical_market(value: Any) -> str:
 
 def _market_value(stats: Mapping[str, Any], market: str) -> float | None:
     wanted = _canonical_market(market)
+    if wanted == "pra":
+        components = [_market_value(stats, category) for category in ("points", "rebounds", "assists")]
+        return sum(value for value in components if value is not None) if all(value is not None for value in components) else None
     for key, value in stats.items():
         if _canonical_market(key) == wanted:
             try:
@@ -646,8 +661,7 @@ def project_player_prop(
 
     preliminary_projection = projection_value
     if preliminary_projection is not None:
-        # A provisional over probability supports raw unit edge reporting;
-        # it is never used as a qualification filter.
+        # Dedicated tickets recheck hit chance after selecting the actual offer.
         probability = (
             _probability_over(values, initial_line, preliminary_projection)
             if values
@@ -683,6 +697,13 @@ def project_player_prop(
         defense_factor=defense_factor,
         injury_status=status,
         reasons=tuple(dict.fromkeys(reasons)),
+        points_floor=_history_floor(season_rows, "points"),
+        rebounds_floor=_history_floor(season_rows, "rebounds"),
+        assists_floor=_history_floor(season_rows, "assists"),
+        usage_proxy=_usage_proxy(season_rows),
+        team_total_proxy=target.get("team_total_proxy"),
+        opponent_total_proxy=target.get("opponent_total_proxy"),
+        league_team_total=target.get("league_team_total"),
     )
     offer = best_odds_offer(preliminary, odds_offers) if projection_value is not None else None
     if offer is None:
@@ -892,6 +913,107 @@ def _eligible_leg(leg: Any) -> bool:
         and bool(_player_identity(leg))
         and bool(_team_identity(leg))
     )
+
+
+def _history_floor(rows: Sequence[Mapping[str, Any]], market: str) -> float | None:
+    values = sorted(
+        value for row in rows
+        if isinstance(row.get("stats"), Mapping)
+        and (value := _market_value(row["stats"], market)) is not None
+    )
+    return values[floor(0.2 * (len(values) - 1))] if values else None
+
+
+def _usage_proxy(rows: Sequence[Mapping[str, Any]]) -> float | None:
+    rates = []
+    for row in rows:
+        minutes = _minutes_value(row)
+        stats = row.get("stats") or {}
+        if not isinstance(stats, Mapping):
+            continue
+        points = _market_value(stats, "points")
+        assists = _market_value(stats, "assists")
+        if minutes and points is not None and assists is not None:
+            rates.append((points + 2 * assists) / minutes)
+    return mean(rates) if rates else None
+
+
+def _optional_number(leg: Any, key: str) -> float | None:
+    value = _value(leg, key)
+    try:
+        return _number(value, key) if value is not None else None
+    except ValueError:
+        return None
+
+
+def zero_overlap_eligible(leg: Any) -> bool:
+    """Fail closed on hit estimate, primary minutes, and empirical role floors."""
+    probability = _optional_number(leg, "probability_over")
+    minutes = _optional_number(leg, "projected_minutes")
+    points = _optional_number(leg, "points_floor")
+    rebounds = _optional_number(leg, "rebounds_floor")
+    assists = _optional_number(leg, "assists_floor")
+    line = _optional_number(leg, "line")
+    backed = (rebounds is not None and rebounds >= 8) or (assists is not None and assists >= 8)
+    return (
+        _eligible_leg(leg)
+        and probability is not None and MIN_HIT_ESTIMATE <= probability <= 1
+        and minutes is not None and minutes >= 30
+        and _cushion(leg) > 0
+        and line is not None
+        and points is not None
+        and (points >= 15.5 or backed)
+        and (_canonical_market(_value(leg, "market")) != "points" or line >= 15.5 or backed)
+    )
+
+
+def zero_overlap_rank(leg: Any) -> float:
+    """Combine hit chance, unitless cushion, and conservative environment proxies."""
+    probability = _optional_number(leg, "probability_over") or 0
+    line = _optional_number(leg, "line") or 1
+    pace = _optional_number(leg, "pace_factor") or 1
+    usage = _optional_number(leg, "usage_proxy") or 0
+    minutes = _optional_number(leg, "projected_minutes") or 0
+    total = _optional_number(leg, "team_total_proxy")
+    opponent = _optional_number(leg, "opponent_total_proxy")
+    league = _optional_number(leg, "league_team_total")
+    primary = minutes >= 30 and usage >= 0.8
+    shootout = pace > 1 and total is not None and league is not None and total > league
+    bonus = 0.06 if primary and shootout else 0
+    environment = 0.2 * (pace - 1)
+    if total is not None and league is not None and league > 0:
+        environment += 0.1 * (total / league - 1)
+    blowout = total is not None and opponent is not None and abs(total - opponent) >= 12
+    penalty = (0.03 if primary else 0.10) if blowout else 0
+    return probability + 0.1 * min(1, _cushion(leg) / max(1, line)) + environment + bonus - penalty
+
+
+def build_zero_overlap_tickets(legs: Sequence[Any]) -> tuple[ParlayTicket, ...]:
+    """Allocate exact-size tickets with one canonical player across the entire set."""
+    ranked = sorted(
+        (leg for leg in legs if zero_overlap_eligible(leg)),
+        key=lambda leg: (-zero_overlap_rank(leg), -_tier_rank(leg), _player_identity(leg)),
+    )
+    output: list[ParlayTicket] = []
+    used: set[str] = set()
+    for number, (size, name) in enumerate(ZERO_OVERLAP_TICKETS, 1):
+        selected: list[Any] = []
+        selected_players: set[str] = set()
+        teams: dict[str, int] = {}
+        for leg in ranked:
+            player, team = _player_identity(leg), _team_identity(leg)
+            if player in used or player in selected_players or teams.get(team, 0) >= MAX_PLAYERS_PER_TEAM:
+                continue
+            selected.append(leg)
+            selected_players.add(player)
+            teams[team] = teams.get(team, 0) + 1
+            if len(selected) == size:
+                break
+        if len(selected) != size:
+            continue
+        output.append(ParlayTicket(number, tuple(selected), size, sum(_raw_edge(leg) for leg in selected), name))
+        used.update(selected_players)
+    return tuple(output)
 
 
 def build_parlay_tickets(

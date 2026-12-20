@@ -161,18 +161,34 @@ class ReportingTests(unittest.TestCase):
             ],
         )
 
-        section_start = report.index("## Top Individual Player Prop Plays")
+        section_start = report.index("## Top Individual NBA Player Prop Plays")
         audit_start = report.index("## Live Odds & API Credit Audit")
         plays = report[section_start:audit_start]
         self.assertLess(plays.index("First"), plays.index("Second"))
         self.assertIn("STRONG LEAN", plays)
         self.assertIn("TOP PRIORITY", plays)
-        self.assertIn("Adaptive Zero-Overlap Prop Parlays", report)
+        self.assertIn("Zero-Overlap NBA Player Prop Parlays", report)
         self.assertNotIn("secret-value", report)
         self.assertIn("Credits remaining", report)
         self.assertIn("ESPN (3 requests)", report)
         self.assertIn("1 succeeded · 2 failed", report)
         self.assertNotIn("event=1", report)
+
+    def test_named_tickets_reject_wrong_sizes_and_preserve_individual_ranking(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        props = [
+            self._prediction("late", "Best", "points", line=20.5, game_time="2026-12-20T20:00:00-05:00", tier="TOP PRIORITY"),
+            self._prediction("early", "Next", "points", line=20.5, game_time="2026-12-20T19:00:00-05:00", tier="TOP PRIORITY"),
+        ]
+        report = generate_markdown_report(
+            props, generated_at=generated,
+            parlays=[{"name": "4-Leg Core", "legs": props}],
+        )
+        tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
+        self.assertEqual(tickets.count("Unavailable:"), 3)
+        self.assertNotIn("| Best |", tickets)
+        self.assertLess(individual.index("| Best |"), individual.index("| Next |"))
+        self.assertIn("| Hit Estimate |", report)
 
 
 if __name__ == "__main__":
