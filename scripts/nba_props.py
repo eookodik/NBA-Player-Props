@@ -284,6 +284,8 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
             game_time=game.get("game_time"),
             status=game.get("status"),
             opponent=player.get("opponent"),
+            home_team=game.get("home_team"),
+            away_team=game.get("away_team"),
             edge=best.cushion,
         )
         opponent = next((team for team in teams if str(team.get("team_id")) != str(player["team_id"])), {})

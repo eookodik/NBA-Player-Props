@@ -186,9 +186,46 @@ class ReportingTests(unittest.TestCase):
         )
         tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
         self.assertEqual(tickets.count("Unavailable:"), 3)
-        self.assertNotIn("| Best |", tickets)
-        self.assertLess(individual.index("| Best |"), individual.index("| Next |"))
+        self.assertNotIn("| Best (AAA) |", tickets)
+        self.assertLess(individual.index("| Best (AAA) |"), individual.index("| Next (AAA) |"))
         self.assertIn("| Hit Estimate |", report)
+
+    def test_matchups_and_chronological_ticket_order(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        props = [
+            self._prediction(
+                f"game-{index}", f"Player {index}", "points", line=20.5,
+                game_time=f"2026-12-20T{hour:02}:00:00-05:00",
+                team=team, home_team={"abbreviation": "GS"},
+                away_team={"abbreviation": "SA"}, probability_over=0.8,
+            )
+            for index, (hour, team) in enumerate(
+                [(20, "GS"), (15, "SA"), (19, "GS"), (18, "SA")]
+            )
+        ]
+        report = generate_markdown_report(
+            props, generated_at=generated,
+            parlays=[{"name": "4-Leg Core", "legs": props}],
+        )
+        tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
+        self.assertIn("| Tip-Off ET | Matchup | Player | Prop |", report)
+        self.assertIn("| SAS @ GSW | Player 0 (GSW) |", tickets)
+        self.assertIn("| SAS @ GSW | Player 1 (SAS) |", individual)
+        self.assertEqual(
+            sorted(range(4), key=lambda i: tickets.index(f"Player {i}")),
+            [1, 3, 2, 0],
+        )
+        self.assertLess(individual.index("Player 0"), individual.index("Player 1"))
+
+    def test_missing_matchup_is_not_inferred(self):
+        row = self._prediction(
+            "game", "Player", "points", line=10.5,
+            game_time="2026-12-20T19:00:00-05:00",
+        )
+        report = generate_markdown_report(
+            [row], generated_at=datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        )
+        self.assertIn("| — | Player (AAA) |", report)
 
 
 if __name__ == "__main__":

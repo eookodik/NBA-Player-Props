@@ -89,8 +89,10 @@ There is no repeated player within or across tickets, and at most two players
 from one team per ticket. Insufficient qualifying players produce an explicit
 unavailable message, never a shortened or weaker ticket. The full individual
 table retains all qualifying markets, ordered by ranking; ticket tables use ET
-tip-off order. Max Payout names the six-leg format, not an optimized or promised
-payout. Hit Estimate is an uncalibrated normal-model probability, not a guarantee.
+tip-off order. Both tables show the away-at-home matchup and player team;
+missing matchup data is shown as unavailable. Max Payout names the six-leg
+format, not an optimized or promised payout. Hit Estimate is an uncalibrated
+normal-model probability, not a guarantee.
 
 The log preserves a selection once its game starts and grades completed games
 against the final box score. The audit reports live odds availability and the

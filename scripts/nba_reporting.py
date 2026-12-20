@@ -81,6 +81,7 @@ _COMPOSITE_MARKETS = {
     "points_assists": ("points", "assists"),
     "rebounds_assists": ("rebounds", "assists"),
 }
+_TEAM_ABBREVIATIONS = {"GS": "GSW", "NO": "NOP", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
 _STARTED_STATUSES = {
     "in_progress",
     "in progress",
@@ -249,6 +250,8 @@ def _records(value: Any) -> list[dict[str, Any]]:
 
 def _normalise_prediction(record: Mapping[str, Any]) -> dict[str, Any]:
     row = {field: _text(record.get(field)) for field in CSV_FIELDS}
+    for field in ("home_team", "away_team"):
+        row[field] = _team_name(record.get(field))
     if not row["projection"]:
         row["projection"] = _text(record.get("projected_value", record.get("projection_value")))
     if not row["probability"]:
@@ -738,11 +741,18 @@ def _prop_sort_key(row: Mapping[str, Any]) -> tuple[datetime, str, str]:
 
 def _prop_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     lines = [
-        "| Tip-Off ET | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |",
-        "|---|---|---|---:|---:|---:|---:|---|",
+        "| Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |",
+        "|---|---|---|---|---:|---:|---:|---:|---|",
     ]
     for row in rows:
         _, when = _display_time(row)
+        team = _TEAM_ABBREVIATIONS.get(_text(row.get("team")), _text(row.get("team")))
+        away = _TEAM_ABBREVIATIONS.get(_text(row.get("away_team")), _text(row.get("away_team")))
+        home = _TEAM_ABBREVIATIONS.get(_text(row.get("home_team")), _text(row.get("home_team")))
+        matchup = f"{_md(away)} @ {_md(home)}" if away and home else "—"
+        player = _md(row.get("player")) or "—"
+        if team:
+            player += f" ({_md(team)})"
         prop = _display_market(row.get("market"))
         side = _text(row.get("side"))
         if side:
@@ -753,7 +763,8 @@ def _prop_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
             + " | ".join(
                 (
                     when,
-                    _md(row.get("player")) or "—",
+                    matchup,
+                    player,
                     prop or "—",
                     _md(row.get("odds")) or "—",
                     _display_value(row.get("projection")) or "—",

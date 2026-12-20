@@ -95,6 +95,8 @@ class PropsIntegrationTests(unittest.TestCase):
         })
         picks = nba_props._project(data, now)
         self.assertEqual([(pick["market"], pick["line"]) for pick in picks], [("points", 20.5)])
+        self.assertEqual(picks[0]["home_team"]["abbreviation"], "AAA")
+        self.assertEqual(picks[0]["away_team"]["abbreviation"], "BBB")
         data["injuries"] = None
         self.assertEqual(nba_props._project(data, now), [])
         data["injuries"] = {"injuries": []}
@@ -234,7 +236,7 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertIn("4-Leg Core", report)
         self.assertIn("5-Leg Matchup", report)
         self.assertIn("6-Leg Max Payout", report)
-        self.assertIn("| Tip-Off ET | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |", report)
+        self.assertIn("| Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |", report)
 
     def test_boxscore_rows_do_not_duplicate_season_history(self):
         now, _, data = slate_fixture()
