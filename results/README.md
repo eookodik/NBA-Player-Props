@@ -1,8 +1,8 @@
 # NBA Player Props
 
-_Generated Dec 20, 2026 5:33 PM ET_
+_Generated Dec 21, 2026 11:36 AM ET_
 
-Historical grading: 12–8–0 from 20 settled props.
+Historical grading: 52–32–0 from 84 settled props.
 
 ## Zero-Overlap NBA Player Prop Parlays
 
@@ -14,56 +14,84 @@ No player repeats within or across tickets. Max Payout describes the six-leg for
 
 | Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |
 |---|---|---|---|---:|---:|---:|---:|---|
-| Dec 20, 2026 · 6:00 PM ET | UTA @ CLE | Donovan Mitchell (CLE) | Made Threes Over 2.5 | -104.0 | 4.09 | 1.59 | 84.0% | TOP PRIORITY |
-| Dec 20, 2026 · 7:00 PM ET | SAS @ NOP | Victor Wembanyama (SAS) | Rebounds Over 11.5 | -178.0 | 16.7 | 5.2 | 99.9% | TOP PRIORITY |
-| Dec 20, 2026 · 8:00 PM ET | DET @ BOS | Ausar Thompson (DET) | Rebounds Over 7.5 | -156.0 | 10.21 | 2.71 | 91.8% | TOP PRIORITY |
-| Dec 20, 2026 · 8:00 PM ET | GSW @ MIL | Stephen Curry (GSW) | Points + Rebounds + Assists Over 33.5 | -125.0 | 43.73 | 10.23 | 83.8% | TOP PRIORITY |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Jrue Holiday (POR) | Rebounds Over 4.5 | 128.0 | 7.77 | 3.27 | 100.0% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | MIL @ SAS | Victor Wembanyama (SAS) | Rebounds Over 11.5 | -138.0 | 15.54 | 4.04 | 99.2% | TOP PRIORITY |
+| Dec 21, 2026 · 10:00 PM ET | IND @ LAL | Austin Reaves (LAL) | Points + Rebounds + Assists Over 32.5 | -128.0 | 45.4 | 12.9 | 99.9% | TOP PRIORITY |
+| Dec 21, 2026 · 10:00 PM ET | IND @ LAL | Luka Doncic (LAL) | Points Over 33.5 | 100.0 | 42.14 | 8.64 | 100.0% | TOP PRIORITY |
 
 ### 5-Leg Matchup
 
 | Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |
 |---|---|---|---|---:|---:|---:|---:|---|
-
-Unavailable: insufficient qualifying unique players under the team limit.
+| Dec 21, 2026 · 7:00 PM ET | PHI @ CHA | Naz Reid (CHA) | Rebounds Over 7.5 | -180.0 | 10.57 | 3.07 | 83.5% | TOP PRIORITY |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Julius Randle (BKN) | Points + Rebounds + Assists Over 32.5 | -125.0 | 37.11 | 4.61 | 92.2% | STRONG LEAN |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Mikel Brown Jr. (BKN) | Made Threes Over 2.5 | -112.0 | 3.52 | 1.02 | 83.1% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | PHX @ MIN | LaMelo Ball (MIN) | Points + Rebounds + Assists Over 33.5 | -112.0 | 40.68 | 7.18 | 99.7% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | MEM @ NOP | Zion Williamson (NOP) | Points Over 21.5 | -118.0 | 25.5 | 4 | 78.5% | STRONG LEAN |
 
 ### 6-Leg Max Payout
 
 | Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |
 |---|---|---|---|---:|---:|---:|---:|---|
-
-Unavailable: insufficient qualifying unique players under the team limit.
+| Dec 21, 2026 · 7:00 PM ET | PHI @ CHA | Coby White (CHA) | Made Threes Over 2.5 | -130.0 | 3.56 | 1.06 | 72.7% | TOP PRIORITY |
+| Dec 21, 2026 · 7:00 PM ET | NY @ CLE | Donovan Mitchell (CLE) | Made Threes Over 2.5 | -114.0 | 3.48 | 0.98 | 71.1% | STRONG LEAN |
+| Dec 21, 2026 · 7:30 PM ET | CHI @ MIA | Bam Adebayo (MIA) | Points Over 19.5 | -132.0 | 23.09 | 3.59 | 68.5% | STRONG LEAN |
+| Dec 21, 2026 · 7:30 PM ET | CHI @ MIA | Giannis Antetokounmpo (MIA) | Assists Over 5.5 | -118.0 | 6.7 | 1.2 | 70.3% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | PHX @ MIN | Devin Booker (PHX) | Points Over 27.5 | -128.0 | 31.96 | 4.46 | 70.8% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | MEM @ NOP | Cedric Coward (MEM) | Made Threes Over 2.5 | -106.0 | 3.84 | 1.34 | 71.9% | TOP PRIORITY |
 
 ## Top Individual NBA Player Prop Plays
 
 | Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |
 |---|---|---|---|---:|---:|---:|---:|---|
-| Dec 20, 2026 · 7:00 PM ET | SAS @ NOP | Victor Wembanyama (SAS) | Rebounds Over 11.5 | -178.0 | 16.7 | 5.2 | 99.9% | TOP PRIORITY |
-| Dec 20, 2026 · 6:00 PM ET | UTA @ CLE | Donovan Mitchell (CLE) | Made Threes Over 2.5 | -104.0 | 4.09 | 1.59 | 84.0% | TOP PRIORITY |
-| Dec 20, 2026 · 6:00 PM ET | UTA @ CLE | Donovan Mitchell (CLE) | Assists Over 4.5 | -118.0 | 6.64 | 2.14 | 82.9% | TOP PRIORITY |
-| Dec 20, 2026 · 8:00 PM ET | DET @ BOS | Ausar Thompson (DET) | Rebounds Over 7.5 | -156.0 | 10.21 | 2.71 | 91.8% | TOP PRIORITY |
-| Dec 20, 2026 · 8:00 PM ET | GSW @ MIL | Stephen Curry (GSW) | Points + Rebounds + Assists Over 33.5 | -125.0 | 43.73 | 10.23 | 83.8% | TOP PRIORITY |
-| Dec 20, 2026 · 6:00 PM ET | UTA @ CLE | Donovan Mitchell (CLE) | Points + Rebounds + Assists Over 33.5 | -154.0 | 41.24 | 7.74 | 83.8% | TOP PRIORITY |
-| Dec 20, 2026 · 8:00 PM ET | GSW @ MIL | Stephen Curry (GSW) | Points Over 24.5 | -142.0 | 34.9 | 10.4 | 80.3% | TOP PRIORITY |
-| Dec 20, 2026 · 7:00 PM ET | OKC @ ATL | Jared McCain (OKC) | Points Over 15.5 | -154.0 | 18.97 | 3.47 | 88.6% | STRONG LEAN |
-| Dec 20, 2026 · 6:00 PM ET | UTA @ CLE | Donovan Mitchell (CLE) | Points Over 24.5 | -156.0 | 30.49 | 5.99 | 78.9% | TOP PRIORITY |
-| Dec 20, 2026 · 7:00 PM ET | SAS @ NOP | Zion Williamson (NOP) | Points Over 19.5 | -148.0 | 23.94 | 4.44 | 85.7% | STRONG LEAN |
-| Dec 20, 2026 · 7:00 PM ET | SAS @ NOP | Zion Williamson (NOP) | Points + Rebounds + Assists Over 27.5 | -180.0 | 33.36 | 5.86 | 84.6% | STRONG LEAN |
-| Dec 20, 2026 · 7:00 PM ET | OKC @ ATL | Jared McCain (OKC) | Made Threes Over 2.5 | -108.0 | 3.44 | 0.94 | 80.5% | STRONG LEAN |
-| Dec 20, 2026 · 7:00 PM ET | SAS @ NOP | Victor Wembanyama (SAS) | Points + Rebounds + Assists Over 46.5 | -113.0 | 54.66 | 8.16 | 79.7% | TOP PRIORITY |
-| Dec 20, 2026 · 7:00 PM ET | SAS @ NOP | Victor Wembanyama (SAS) | Points Over 29.5 | -158.0 | 35.51 | 6.01 | 78.7% | TOP PRIORITY |
-| Dec 20, 2026 · 6:00 PM ET | SAC @ MIA | Bam Adebayo (MIA) | Points Over 18.5 | -152.0 | 22.45 | 3.95 | 70.4% | STRONG LEAN |
-| Dec 20, 2026 · 8:00 PM ET | GSW @ MIL | Stephen Curry (GSW) | Made Threes Over 4.5 | 104.0 | 5.68 | 1.18 | 65.0% | TOP PRIORITY |
+| Dec 21, 2026 · 10:00 PM ET | IND @ LAL | Austin Reaves (LAL) | Points + Rebounds + Assists Over 32.5 | -128.0 | 45.4 | 12.9 | 99.9% | TOP PRIORITY |
+| Dec 21, 2026 · 10:00 PM ET | IND @ LAL | Austin Reaves (LAL) | Points Over 23.5 | -102.0 | 32.51 | 9.01 | 99.6% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | MIL @ SAS | Victor Wembanyama (SAS) | Rebounds Over 11.5 | -138.0 | 15.54 | 4.04 | 99.2% | TOP PRIORITY |
+| Dec 21, 2026 · 10:00 PM ET | IND @ LAL | Luka Doncic (LAL) | Points Over 33.5 | 100.0 | 42.14 | 8.64 | 100.0% | TOP PRIORITY |
+| Dec 21, 2026 · 10:00 PM ET | IND @ LAL | Luka Doncic (LAL) | Made Threes Over 4.5 | -106.0 | 7.01 | 2.51 | 96.2% | TOP PRIORITY |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Jrue Holiday (POR) | Rebounds Over 4.5 | 128.0 | 7.77 | 3.27 | 100.0% | TOP PRIORITY |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Jrue Holiday (POR) | Assists Over 3.5 | -132.0 | 5.62 | 2.12 | 100.0% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | PHX @ MIN | LaMelo Ball (MIN) | Points + Rebounds + Assists Over 33.5 | -112.0 | 40.68 | 7.18 | 99.7% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | PHX @ MIN | LaMelo Ball (MIN) | Points Over 19.5 | -174.0 | 26.69 | 7.19 | 97.1% | TOP PRIORITY |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Julius Randle (BKN) | Points + Rebounds + Assists Over 32.5 | -125.0 | 37.11 | 4.61 | 92.2% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | MIL @ SAS | Victor Wembanyama (SAS) | Points + Rebounds + Assists Over 44.5 | -132.0 | 55.79 | 11.29 | 87.3% | TOP PRIORITY |
+| Dec 21, 2026 · 10:00 PM ET | IND @ LAL | Austin Reaves (LAL) | Assists Over 5.5 | 116.0 | 7.69 | 2.19 | 84.1% | TOP PRIORITY |
+| Dec 21, 2026 · 10:00 PM ET | IND @ LAL | Luka Doncic (LAL) | Points + Rebounds + Assists Over 47.5 | -114.0 | 56 | 8.5 | 86.3% | TOP PRIORITY |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Mikel Brown Jr. (BKN) | Made Threes Over 2.5 | -112.0 | 3.52 | 1.02 | 83.1% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | MIL @ SAS | Victor Wembanyama (SAS) | Points Over 29.5 | -140.0 | 36.96 | 7.46 | 84.4% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | MEM @ NOP | Zion Williamson (NOP) | Points Over 21.5 | -118.0 | 25.5 | 4 | 78.5% | STRONG LEAN |
+| Dec 21, 2026 · 7:00 PM ET | PHI @ CHA | Naz Reid (CHA) | Rebounds Over 7.5 | -180.0 | 10.57 | 3.07 | 83.5% | TOP PRIORITY |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Mikel Brown Jr. (BKN) | Points Over 17.5 | -108.0 | 21.27 | 3.77 | 77.2% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | MEM @ NOP | Cedric Coward (MEM) | Made Threes Over 2.5 | -106.0 | 3.84 | 1.34 | 71.9% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | MEM @ NOP | Cedric Coward (MEM) | Points Over 19.5 | -160.0 | 26.65 | 7.15 | 73.4% | TOP PRIORITY |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Julius Randle (BKN) | Points Over 22.5 | -102.0 | 26.06 | 3.56 | 75.4% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | MEM @ NOP | Cedric Coward (MEM) | Rebounds Over 7.5 | -128.0 | 9.03 | 1.53 | 73.6% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | MEM @ NOP | Zion Williamson (NOP) | Points + Rebounds + Assists Over 29.5 | -132.0 | 33.53 | 4.03 | 72.9% | STRONG LEAN |
+| Dec 21, 2026 · 7:30 PM ET | CHI @ MIA | Giannis Antetokounmpo (MIA) | Assists Over 5.5 | -118.0 | 6.7 | 1.2 | 70.3% | STRONG LEAN |
+| Dec 21, 2026 · 7:30 PM ET | CHI @ MIA | Bam Adebayo (MIA) | Points Over 19.5 | -132.0 | 23.09 | 3.59 | 68.5% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | MEM @ NOP | Cedric Coward (MEM) | Points + Rebounds + Assists Over 33.5 | -106.0 | 39.91 | 6.41 | 68.1% | TOP PRIORITY |
+| Dec 21, 2026 · 7:00 PM ET | PHI @ CHA | Coby White (CHA) | Made Threes Over 2.5 | -130.0 | 3.56 | 1.06 | 72.7% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | PHX @ MIN | LaMelo Ball (MIN) | Made Threes Over 3.5 | -120.0 | 4.85 | 1.35 | 70.4% | TOP PRIORITY |
+| Dec 21, 2026 · 7:00 PM ET | NY @ CLE | Donovan Mitchell (CLE) | Made Threes Over 2.5 | -114.0 | 3.48 | 0.98 | 71.1% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | PHX @ MIN | Devin Booker (PHX) | Points Over 27.5 | -128.0 | 31.96 | 4.46 | 70.8% | STRONG LEAN |
+| Dec 21, 2026 · 7:30 PM ET | POR @ BKN | Deni Avdija (POR) | Assists Over 5.5 | -146.0 | 6.93 | 1.43 | 70.2% | STRONG LEAN |
+| Dec 21, 2026 · 7:00 PM ET | PHI @ CHA | Coby White (CHA) | Assists Over 4.5 | -125.0 | 5.99 | 1.49 | 70.3% | STRONG LEAN |
+| Dec 21, 2026 · 8:00 PM ET | PHX @ MIN | LaMelo Ball (MIN) | Assists Over 7.5 | 120.0 | 9.98 | 2.48 | 67.4% | TOP PRIORITY |
+| Dec 21, 2026 · 8:00 PM ET | PHX @ MIN | Devin Booker (PHX) | Points + Rebounds + Assists Over 34.5 | -158.0 | 39.03 | 4.53 | 66.7% | STRONG LEAN |
 
 ## Live Odds & API Credit Audit
 
 | Source | Endpoint | Status | Records | Credits remaining | Credits used | Last request credits | Checked (ET) |
 |---|---|---|---:|---:|---:|---:|---|
-| ESPN (111 requests) | ESPN requests (aggregated) | 25 succeeded · 0 failed · 86 unknown | 192 | — | — | — | Dec 20, 5:33 PM ET |
-| odds_api | /v4/sports/basketball_nba/events | 200 | 10 | 17813 | 2187 | 0 | Dec 20, 5:33 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/63710a92da97008a76f8505525594146/odds | 200 | 1 | 17803 | 2197 | 10 | Dec 20, 5:33 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/4d243c3c96b31d13fc381239e6cec042/odds | 200 | 1 | 17793 | 2207 | 10 | Dec 20, 5:33 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/f619028bc3348673fa24593a827e1b4f/odds | 200 | 1 | 17783 | 2217 | 10 | Dec 20, 5:33 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/7368856be3f6d4491e4926d982f05ff8/odds | 200 | 1 | 17773 | 2227 | 10 | Dec 20, 5:33 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/e58faf763286daa4529f08c169a0f70a/odds | 200 | 1 | 17763 | 2237 | 10 | Dec 20, 5:33 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/b1721a91fff98ad0e9ea93c9efdff72e/odds | 200 | 1 | 17753 | 2247 | 10 | Dec 20, 5:33 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/0f149fbe9cee55717a879f879613bbc2/odds | 200 | 1 | 17743 | 2257 | 10 | Dec 20, 5:33 PM ET |
+| ESPN (105 requests) | ESPN requests (aggregated) | 26 succeeded · 0 failed · 79 unknown | 189 | — | — | — | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events | 200 | 10 | 17705 | 2295 | 0 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/dd9fa39a6ba8816678764ec93ef67b8b/odds | 200 | 1 | 17695 | 2305 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/f8ea204f50d5bb3fef7bea4eed6acd37/odds | 200 | 1 | 17685 | 2315 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/cb8922b3ac0e004b0dbf29e5bf98509e/odds | 200 | 1 | 17675 | 2325 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/5cfb7d965de425be6f221c01d4fd4d36/odds | 200 | 1 | 17662 | 2338 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/1e66036661055475504803371bc82ec3/odds | 200 | 1 | 17649 | 2351 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/5a32e711737a0a8e2e2e1882a3d375b9/odds | 200 | 1 | 17639 | 2361 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/ed4c5282f50add2243a234ceedcd6f90/odds | 200 | 1 | 17629 | 2371 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/f5a5219eab1cc44727004fe2bbc4ea22/odds | 200 | 1 | 17619 | 2381 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/483be8704eeb3002663fd426b539bc84/odds | 200 | 1 | 17609 | 2391 | 10 | Dec 21, 11:36 AM ET |
+| odds_api | /v4/sports/basketball_nba/events/9536629c7d2edf902f2dd7eac0729c35/odds | 200 | 1 | 17599 | 2401 | 10 | Dec 21, 11:36 AM ET |
