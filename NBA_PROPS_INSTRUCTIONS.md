@@ -73,6 +73,8 @@ Players on 0 days of rest (back-to-back) are kept off the Solid Core.
 **Ticket 1 — Solid Core.** Rebounds, Points + Rebounds + Assists, or Points
 only; 30+ MPG; at least 8 of the last 10 games over the line (80% L10 hit
 rate); at least 1 day of rest; no Made Threes; at most 1 player per team.
+If any of the last ten games lacks the relevant statistic, or rest is
+unknown, the player does not qualify for the Solid Core.
 
 **Ticket 2 — Iffy / High-Upside Lotto.** Made Threes (Over 2.5), back-to-back
 players, and streaky scorers (65%–79% hit estimate), at most 2 per team, so

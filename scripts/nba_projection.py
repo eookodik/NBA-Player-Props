@@ -275,11 +275,14 @@ def _days_rest(rows: Sequence[Mapping[str, Any]], target: Mapping[str, Any]) -> 
 
 
 def _l10_hit_rate(rows: Sequence[Mapping[str, Any]], market: str, line: float) -> float | None:
+    last_games = rows[-L10_GAMES:]
+    if len(last_games) < L10_GAMES:
+        return None
     values = [
-        value for row in rows
+        value for row in last_games
         if isinstance(row.get("stats"), Mapping)
         and (value := _market_value(row["stats"], market)) is not None
-    ][-L10_GAMES:]
+    ]
     if len(values) < L10_GAMES:
         return None
     return sum(value > line for value in values) / L10_GAMES

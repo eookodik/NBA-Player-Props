@@ -435,6 +435,19 @@ class DedicatedParlayTests(unittest.TestCase):
         self.assertEqual(projection.l10_hit_rate, 1.0)
         self.assertEqual(projection.last_game_minutes, 30)
 
+    def test_l10_does_not_replace_missing_recent_stat_with_older_game(self):
+        rows = _history([24] * 11)
+        rows[-1]["stats"].pop("points")
+        target = _target(game_date="2026-01-13")
+        projection = project_player_prop(_player(), "points", rows, target, line=20.5, odds_offers=[_offer(20.5)])
+        self.assertIsNone(projection.l10_hit_rate)
+        self.assertFalse(solid_core_eligible(projection))
+
+        rows[-1]["stats"]["points"] = 24
+        rows[0]["stats"].pop("points")
+        projection = project_player_prop(_player(), "points", rows, target, line=20.5, odds_offers=[_offer(20.5)])
+        self.assertEqual(projection.l10_hit_rate, 1.0)
+
     def test_thresholds_and_low_floor_role_center_fail_closed(self):
         self.assertTrue(zero_overlap_eligible(self.leg(probability_over=0.64, projected_minutes=30)))
         for changes in (

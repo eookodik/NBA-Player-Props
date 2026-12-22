@@ -2,6 +2,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
+from scripts.nba_projection import build_zero_overlap_tickets
 from scripts.nba_reporting import generate_markdown_report, upsert_predictions
 
 
@@ -226,6 +227,44 @@ class ReportingTests(unittest.TestCase):
             [row], generated_at=datetime.fromisoformat("2026-12-19T18:00:00-05:00")
         )
         self.assertIn("| — | Player (AAA) |", report)
+
+    def test_dedicated_tickets_render_with_missing_optional_metadata(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        common = {
+            "tier": "TOP PRIORITY", "eligible": True, "side": "over",
+            "line_edge": 5, "probability_over": 0.7, "projected_minutes": 34,
+            "season_minutes": 34, "points_floor": 20, "rebounds_floor": 5,
+            "assists_floor": 4,
+        }
+        core = [
+            self._prediction(
+                f"core-{i}", f"Core {i}", "points", line=20.5,
+                game_time="2026-12-20T19:00:00-05:00",
+                **{**common, "team": f"C{i}", "l10_hit_rate": 0.9, "days_rest": 1},
+            )
+            for i in range(4)
+        ]
+        lotto = [
+            self._prediction(
+                f"lotto-{i}", f"Lotto {i}", "threes", line=2.5,
+                game_time="2026-12-20T20:00:00-05:00",
+                **{**common, "team": f"L{i}", "l10_hit_rate": None, "days_rest": None},
+            )
+            for i in range(6)
+        ]
+        incomplete = {**core[0], "player": "Incomplete", "team": "CI", "l10_hit_rate": None}
+        tickets = build_zero_overlap_tickets([incomplete, *core, *lotto])
+        report = generate_markdown_report(
+            [incomplete, *core, *lotto], parlays=tickets, generated_at=generated,
+        )
+        core_section = report.split("### Ticket — 4-Leg Solid Core")[1].split("### Ticket — 6-Leg Lotto")[0]
+        lotto_section = report.split("### Ticket — 6-Leg Lotto")[1].split("## Top Individual")[0]
+        self.assertNotIn("Unavailable:", core_section + lotto_section)
+        self.assertNotIn("Incomplete", core_section)
+        for i in range(4):
+            self.assertIn(f"| Core {i} (C{i}) |", core_section)
+        for i in range(6):
+            self.assertIn(f"| Lotto {i} (L{i}) |", lotto_section)
 
 
 if __name__ == "__main__":
