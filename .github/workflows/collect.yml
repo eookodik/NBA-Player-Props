@@ -3,6 +3,8 @@ name: Collect NBA player props
 on:
   schedule:
     - cron: '0 15,16,21,22 * * *'
+    # Wave 4: 8:15 PM ET refresh (unstarted 9:00 PM+ ET games); started games are preserved.
+    - cron: '15 0,1 * * 0-6'
   workflow_dispatch:
 
 permissions:
@@ -24,7 +26,8 @@ jobs:
           TZ: America/New_York
         run: |
           hour=$(date +%H)
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$hour" = 11 ] || [ "$hour" = 17 ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$hour" = 11 ] || [ "$hour" = 17 ] \
+             || [ "$hour" = 20 ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-python@v5.6.0
