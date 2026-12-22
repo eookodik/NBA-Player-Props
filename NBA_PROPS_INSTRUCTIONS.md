@@ -63,8 +63,22 @@ guarantee.
 
 ## Dedicated zero-overlap tickets
 
-The report allocates exactly **4-Leg Core**, **5-Leg Matchup**, and
-**6-Leg Max Payout**, in that order. Every play must have an unrounded model
+The report allocates two tickets, in order: **4-Leg Solid Core** ($5.00) and
+the optional **6-Leg Lotto** ($2.00).
+
+**Official gate.** Out and Doubtful players are excluded everywhere.
+Questionable players are capped below TOP PRIORITY and kept off the Solid Core.
+Players on 0 days of rest (back-to-back) are kept off the Solid Core.
+
+**Ticket 1 — Solid Core.** Rebounds, Points + Rebounds + Assists, or Points
+only; 30+ MPG; at least 8 of the last 10 games over the line (80% L10 hit
+rate); at least 1 day of rest; no Made Threes; at most 1 player per team.
+
+**Ticket 2 — Iffy / High-Upside Lotto.** Made Threes (Over 2.5), back-to-back
+players, and streaky scorers (65%–79% hit estimate), at most 2 per team, so
+volatile legs never sink the Solid Core.
+
+Both tickets also require every play must have an unrounded model
 Hit Estimate of at least 64%, positive projection edge, and 30+ projected
 minutes. This primary-minutes filter excludes low-minute role centers such as
 Daniel Gafford based on their data, not a name blacklist.
@@ -85,13 +99,12 @@ environment proxies receive no boost; no separate lineup feed is required.
 These are heuristics, not confirmed starters, sportsbook Over totals, or a
 calibrated usage percentage. DET @ BOS is boosted only when its data supports it.
 
-There is no repeated player within or across tickets, and at most two players
-from one team per ticket. Insufficient qualifying players produce an explicit
+There is no repeated player within or across tickets, at most one player per
+team on the Solid Core, and at most two on the Lotto. Insufficient qualifying players produce an explicit
 unavailable message, never a shortened or weaker ticket. The full individual
 table retains all qualifying markets, ordered by ranking; ticket tables use ET
 tip-off order. Both tables show the away-at-home matchup and player team;
-missing matchup data is shown as unavailable. Max Payout names the six-leg
-format, not an optimized or promised payout. Hit Estimate is an uncalibrated
+missing matchup data is shown as unavailable. Hit Estimate is an uncalibrated
 normal-model probability, not a guarantee.
 
 The log preserves a selection once its game starts and grades completed games

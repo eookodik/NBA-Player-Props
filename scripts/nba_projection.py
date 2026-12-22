@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date
 from math import erf, floor, isclose, isfinite, sqrt
 from statistics import mean, stdev
 from typing import Any, Iterable, Mapping, Sequence
@@ -31,8 +32,19 @@ STAT_THRESHOLDS: dict[str, tuple[float, float, float]] = {
     "threes": (1.5, 0.65, 1.0),
     "pra": (20.5, 4.0, 6.0),
 }
-ZERO_OVERLAP_TICKETS = ((4, "4-Leg Core"), (5, "5-Leg Matchup"), (6, "6-Leg Max Payout"))
+SOLID_CORE_NAME = "4-Leg Solid Core"
+LOTTO_NAME = "6-Leg Lotto"
+ZERO_OVERLAP_TICKETS = ((4, SOLID_CORE_NAME, 5.00), (6, LOTTO_NAME, 2.00))
 MIN_HIT_ESTIMATE = 0.64
+CORE_MARKETS = frozenset({"rebounds", "pra", "points"})
+CORE_MIN_MPG = 30.0
+CORE_MIN_L10_HIT_RATE = 0.80
+CORE_MIN_REST_DAYS = 1
+CORE_MAX_PLAYERS_PER_TEAM = 1
+B2B_HEAVY_MINUTES = 34.0
+LOTTO_MIN_HIT_ESTIMATE = 0.65
+LOTTO_MIN_THREES_LINE = 2.5
+L10_GAMES = 10
 
 
 @dataclass(frozen=True)
@@ -76,6 +88,9 @@ class PropProjection:
     team_total_proxy: float | None = None
     opponent_total_proxy: float | None = None
     league_team_total: float | None = None
+    l10_hit_rate: float | None = None
+    days_rest: int | None = None
+    last_game_minutes: float | None = None
 
     @property
     def cushion(self) -> float | None:
@@ -113,6 +128,7 @@ class ParlayTicket:
     size: int
     combined_raw_unit_edge: float
     name: str | None = None
+    stake: float | None = None
 
 
 def _number(value: Any, name: str) -> float:
@@ -245,6 +261,28 @@ def _recent_rows(
                 sorted(usable, key=lambda row: str(row.get("game_date", "")))[-RECENT_GAMES:]
             )
     return tuple(season_rows[-RECENT_GAMES:])
+
+
+def _days_rest(rows: Sequence[Mapping[str, Any]], target: Mapping[str, Any]) -> int | None:
+    try:
+        game_day = date.fromisoformat(str(target.get("game_date") or "")[:10])
+        last_day = date.fromisoformat(str(rows[-1].get("game_date") or "")[:10]) if rows else None
+    except ValueError:
+        return None
+    if last_day is None or last_day >= game_day:
+        return None
+    return (game_day - last_day).days - 1
+
+
+def _l10_hit_rate(rows: Sequence[Mapping[str, Any]], market: str, line: float) -> float | None:
+    values = [
+        value for row in rows
+        if isinstance(row.get("stats"), Mapping)
+        and (value := _market_value(row["stats"], market)) is not None
+    ][-L10_GAMES:]
+    if len(values) < L10_GAMES:
+        return None
+    return sum(value > line for value in values) / L10_GAMES
 
 
 def _normal_cdf(value: float, center: float, deviation: float) -> float:
@@ -728,6 +766,8 @@ def project_player_prop(
         and tier in {"TOP PRIORITY", "STRONG LEAN"}
         and not reasons
     )
+    if status == "questionable" and tier == "TOP PRIORITY":
+        tier = "STRONG LEAN"
     if not eligible and offer is not None and reasons:
         tier = None
     return PropProjection(
@@ -753,6 +793,9 @@ def project_player_prop(
             "eligible": eligible,
             "reasons": tuple(dict.fromkeys(reasons)),
             "best_offer": offer,
+            "l10_hit_rate": _l10_hit_rate(season_rows, market, selected_line),
+            "days_rest": _days_rest(season_rows, target),
+            "last_game_minutes": _minutes_value(season_rows[-1]) if season_rows else None,
         }
     )
 
@@ -988,21 +1031,63 @@ def zero_overlap_rank(leg: Any) -> float:
     return probability + 0.1 * min(1, _cushion(leg) / max(1, line)) + environment + bonus - penalty
 
 
-def build_zero_overlap_tickets(legs: Sequence[Any]) -> tuple[ParlayTicket, ...]:
-    """Allocate exact-size tickets with one canonical player across the entire set."""
-    ranked = sorted(
-        (leg for leg in legs if zero_overlap_eligible(leg)),
-        key=lambda leg: (-zero_overlap_rank(leg), -_tier_rank(leg), _player_identity(leg)),
+def _unavailable_for_core(leg: Any) -> bool:
+    return _key(_value(leg, "injury_status") or "available") in {"out", "doubtful", "questionable"}
+
+
+def _back_to_back(leg: Any) -> bool:
+    return _optional_number(leg, "days_rest") == 0
+
+
+def solid_core_eligible(leg: Any) -> bool:
+    """Ticket 1 gate: high-floor markets, 30+ MPG, L10 >= 80%, rested, healthy."""
+    mpg = _optional_number(leg, "season_minutes")
+    if mpg is None:
+        mpg = _optional_number(leg, "projected_minutes")
+    hit_rate = _optional_number(leg, "l10_hit_rate")
+    rest = _optional_number(leg, "days_rest")
+    return (
+        zero_overlap_eligible(leg)
+        and _canonical_market(_value(leg, "market")) in CORE_MARKETS
+        and not _unavailable_for_core(leg)
+        and mpg is not None and mpg >= CORE_MIN_MPG
+        and hit_rate is not None and hit_rate >= CORE_MIN_L10_HIT_RATE
+        and rest is not None and rest >= CORE_MIN_REST_DAYS
     )
+
+
+def lotto_eligible(leg: Any) -> bool:
+    """Ticket 2 pool: threes, back-to-back players, and streaky 65%-79% scorers."""
+    if not zero_overlap_eligible(leg) or _key(_value(leg, "injury_status") or "available") in {"out", "doubtful"}:
+        return False
+    market = _canonical_market(_value(leg, "market"))
+    line = _optional_number(leg, "line")
+    hit = _optional_number(leg, "l10_hit_rate")
+    if hit is None:
+        hit = _optional_number(leg, "probability_over")
+    if market == "threes":
+        return line is not None and line >= LOTTO_MIN_THREES_LINE
+    streaky = hit is not None and LOTTO_MIN_HIT_ESTIMATE <= hit < CORE_MIN_L10_HIT_RATE
+    return _back_to_back(leg) or streaky
+
+
+def build_zero_overlap_tickets(legs: Sequence[Any]) -> tuple[ParlayTicket, ...]:
+    """Build the Solid Core then the Lotto, never reusing a player across tickets."""
     output: list[ParlayTicket] = []
     used: set[str] = set()
-    for number, (size, name) in enumerate(ZERO_OVERLAP_TICKETS, 1):
+    gates = {SOLID_CORE_NAME: (solid_core_eligible, CORE_MAX_PLAYERS_PER_TEAM), LOTTO_NAME: (lotto_eligible, MAX_PLAYERS_PER_TEAM)}
+    for number, (size, name, stake) in enumerate(ZERO_OVERLAP_TICKETS, 1):
+        gate, team_limit = gates[name]
+        ranked = sorted(
+            (leg for leg in legs if gate(leg)),
+            key=lambda leg: (-zero_overlap_rank(leg), -_tier_rank(leg), _player_identity(leg)),
+        )
         selected: list[Any] = []
         selected_players: set[str] = set()
         teams: dict[str, int] = {}
         for leg in ranked:
             player, team = _player_identity(leg), _team_identity(leg)
-            if player in used or player in selected_players or teams.get(team, 0) >= MAX_PLAYERS_PER_TEAM:
+            if player in used or player in selected_players or teams.get(team, 0) >= team_limit:
                 continue
             selected.append(leg)
             selected_players.add(player)
@@ -1011,7 +1096,7 @@ def build_zero_overlap_tickets(legs: Sequence[Any]) -> tuple[ParlayTicket, ...]:
                 break
         if len(selected) != size:
             continue
-        output.append(ParlayTicket(number, tuple(selected), size, sum(_raw_edge(leg) for leg in selected), name))
+        output.append(ParlayTicket(number, tuple(selected), size, sum(_raw_edge(leg) for leg in selected), name, stake))
         used.update(selected_players)
     return tuple(output)
 

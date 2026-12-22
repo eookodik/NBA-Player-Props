@@ -886,12 +886,18 @@ def generate_markdown_report(
         )
     lines.extend([
         "## Zero-Overlap NBA Player Prop Parlays", "",
-        "Hit Estimate >= 64%; 30+ projected minutes; low scoring floors excluded unless "
-        "backed by 8+ rebound/assist floors. Ranked by model edge and game environment "
-        "using box-score usage, pace, and team-total proxies (not sportsbook totals or confirmed lineups).",
+        "Official gate: Out/Doubtful players are excluded, Questionable players are capped below "
+        "TOP PRIORITY and kept off the Solid Core, and 0-days-rest (back-to-back) players are kept off the Solid Core.",
         "",
-        "No player repeats within or across tickets. Max Payout describes the six-leg format, "
-        "not a guaranteed payout or outcome. Hit estimates are model estimates, not guarantees.",
+        "**Ticket 1 — 4-Leg Solid Core ($5.00):** Rebounds, Points + Rebounds + Assists, or Points only; "
+        "30+ MPG; cleared the line in 8+ of the last 10 games (80%+); 1+ day of rest; no Made Threes; "
+        "max 1 player per team.",
+        "",
+        "**Ticket 2 — 6-Leg Iffy / High-Upside Lotto ($2.00 optional):** Made Threes (Over 2.5), "
+        "back-to-back players, and streaky scorers (65%–79% hit estimate), kept separate so volatile legs "
+        "never sink the Solid Core.",
+        "",
+        "No player repeats within or across tickets. Hit estimates are model estimates, not guarantees.",
         "",
     ])
     accepted: list[dict[str, Any]] = []
@@ -922,8 +928,10 @@ def generate_markdown_report(
             eligible = eligible and all(
                 team == "" or teams.count(team) <= 2 for team in set(teams)
             )
+            if ticket.get("name") == "4-Leg Solid Core":
+                eligible = eligible and len(set(teams)) == len(teams)
             if ticket.get("name"):
-                required_size = {"4-Leg Core": 4, "5-Leg Matchup": 5, "6-Leg Max Payout": 6}.get(ticket["name"])
+                required_size = {"4-Leg Solid Core": 4, "6-Leg Lotto": 6}.get(ticket["name"])
                 eligible = eligible and len(leg_rows) == required_size and all(
                     (probability := _numeric(row.get("probability_over"))) is not None
                     and 0.64 <= probability <= 1 for row in leg_rows
@@ -935,8 +943,8 @@ def generate_markdown_report(
                 players_in_tickets.update(players)
     dedicated = {ticket.get("name"): ticket for ticket in accepted if ticket.get("name")}
     if dedicated or not accepted:
-        for name in ("4-Leg Core", "5-Leg Matchup", "6-Leg Max Payout"):
-            lines.extend([f"### {name}", ""])
+        for name, stake in (("4-Leg Solid Core", "$5.00"), ("6-Leg Lotto", "$2.00 Optional")):
+            lines.extend([f"### Ticket — {name} ({stake})", ""])
             ticket = dedicated.get(name)
             if ticket is None:
                 lines.extend(_prop_table([]))

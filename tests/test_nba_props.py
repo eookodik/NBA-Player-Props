@@ -27,12 +27,12 @@ def slate_fixture():
     }
     rows = [
         {
-            "game_id": str(index), "game_date": (day - timedelta(days=10-index)).isoformat(),
+            "game_id": str(index), "game_date": (day - timedelta(days=11-index)).isoformat(),
             "game_status": "final", "player_id": "7", "player": "Test Player",
             "team_id": "1", "team": "AAA", "minutes": 32,
             "stats": {"points": 30, "rebounds": 12},
         }
-        for index in range(8)
+        for index in range(10)
     ]
     offer = {
         "game_id": "game1", "player": "Test Player", "market": "player_points",
@@ -228,14 +228,14 @@ class PropsIntegrationTests(unittest.TestCase):
         }
         picks = nba_props._project(data, now)
         tickets = nba_props.nba_projection.build_zero_overlap_tickets(picks)
-        self.assertEqual([ticket.size for ticket in tickets], [4, 5, 6])
+        self.assertEqual([ticket.size for ticket in tickets], [4])
+        self.assertEqual(tickets[0].stake, 5.00)
         report = nba_props.nba_reporting.generate_markdown_report(
             picks, parlays=tickets, generated_at=now
         )
         self.assertIn("Player 13", report)
-        self.assertIn("4-Leg Core", report)
-        self.assertIn("5-Leg Matchup", report)
-        self.assertIn("6-Leg Max Payout", report)
+        self.assertIn("4-Leg Solid Core ($5.00)", report)
+        self.assertIn("6-Leg Lotto ($2.00 Optional)", report)
         self.assertIn("| Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |", report)
 
     def test_boxscore_rows_do_not_duplicate_season_history(self):
@@ -246,7 +246,7 @@ class PropsIntegrationTests(unittest.TestCase):
         ]
         picks = nba_props._project(data, now)
         self.assertEqual(len(picks), 1)
-        self.assertEqual(picks[0]["sample_size"], 8)
+        self.assertEqual(picks[0]["sample_size"], 10)
         self.assertEqual(picks[0]["season_average"], 30)
         self.assertEqual(picks[0]["season_minutes"], 32)
 

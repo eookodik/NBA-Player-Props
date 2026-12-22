@@ -7,7 +7,9 @@ from scripts.nba_projection import (
     apply_guardrails,
     build_parlay_tickets,
     build_zero_overlap_tickets,
+    lotto_eligible,
     project_player_prop,
+    solid_core_eligible,
     zero_overlap_eligible,
     zero_overlap_rank,
 )
@@ -381,16 +383,57 @@ class DedicatedParlayTests(unittest.TestCase):
             **changes,
         }
 
-    def test_exact_sizes_and_normalized_names_never_overlap(self):
-        legs = [self.leg(index) for index in range(15)]
-        legs.append(self.leg(0, player="Player-0", player_id="different-id", market="rebounds"))
+    def core(self, index=0, **changes):
+        return self.leg(index, **{"l10_hit_rate": 0.9, "days_rest": 1, "season_minutes": 34, "injury_status": "available", **changes})
+
+    def lotto(self, index=0, **changes):
+        return self.leg(index, **{"market": "threes", "line": 2.5, "l10_hit_rate": 0.7, "days_rest": 1, **changes})
+
+    def test_core_and_lotto_never_overlap_and_carry_stakes(self):
+        legs = [self.core(i) for i in range(4)] + [self.lotto(i) for i in range(4, 10)]
+        legs.append(self.lotto(0, player="Player-0", player_id="other"))
         tickets = build_zero_overlap_tickets(legs)
-        self.assertEqual([ticket.size for ticket in tickets], [4, 5, 6])
-        self.assertEqual([ticket.name for ticket in tickets], ["4-Leg Core", "5-Leg Matchup", "6-Leg Max Payout"])
-        names = [leg["player"].replace("-", " ").lower() for ticket in tickets for leg in ticket.legs]
-        self.assertEqual(len(set(names)), 15)
-        for ticket in tickets:
-            self.assertTrue(all(sum(leg["team"] == other["team"] for other in ticket.legs) <= 2 for leg in ticket.legs))
+        self.assertEqual([(t.size, t.name, t.stake) for t in tickets], [(4, "4-Leg Solid Core", 5.0), (6, "6-Leg Lotto", 2.0)])
+        names = [leg["player"].replace("-", " ").lower() for t in tickets for leg in t.legs]
+        self.assertEqual(len(set(names)), 10)
+        self.assertEqual(len({leg["team"] for leg in tickets[0].legs}), 4)
+
+    def test_core_gate_rejects_risky_legs(self):
+        self.assertTrue(solid_core_eligible(self.core()))
+        for changes in (
+            {"market": "threes"}, {"market": "assists"}, {"l10_hit_rate": 0.7}, {"l10_hit_rate": None},
+            {"days_rest": 0}, {"days_rest": None}, {"season_minutes": 29.9},
+            {"injury_status": "questionable"}, {"injury_status": "out"}, {"injury_status": "doubtful"},
+        ):
+            with self.subTest(changes=changes):
+                self.assertFalse(solid_core_eligible(self.core(**changes)))
+
+    def test_core_allows_one_player_per_team(self):
+        legs = [self.core(i, team="same") for i in range(4)]
+        self.assertEqual(build_zero_overlap_tickets(legs), ())
+
+    def test_lotto_pool_takes_threes_b2b_and_streaky_but_not_out(self):
+        self.assertTrue(lotto_eligible(self.lotto()))
+        self.assertTrue(lotto_eligible(self.core(days_rest=0)))
+        self.assertTrue(lotto_eligible(self.core(l10_hit_rate=0.7)))
+        self.assertFalse(lotto_eligible(self.core()))
+        self.assertFalse(lotto_eligible(self.lotto(line=1.5)))
+        self.assertFalse(lotto_eligible(self.lotto(injury_status="out")))
+
+    def test_questionable_top_priority_is_capped(self):
+        rows = _history([24] * 10)
+        player = {**_player(), "injury_status": "questionable"}
+        offer = _offer(20.5)
+        projection = project_player_prop(player, "points", rows, _target(), line=20.5, odds_offers=[offer])
+        self.assertNotEqual(projection.tier, "TOP PRIORITY")
+
+    def test_rest_days_and_l10_hit_rate(self):
+        rows = _history([24] * 10)
+        target = _target(game_date="2026-01-12")
+        projection = project_player_prop(_player(), "points", rows, target, line=20.5, odds_offers=[_offer(20.5)])
+        self.assertEqual(projection.days_rest, 1)
+        self.assertEqual(projection.l10_hit_rate, 1.0)
+        self.assertEqual(projection.last_game_minutes, 30)
 
     def test_thresholds_and_low_floor_role_center_fail_closed(self):
         self.assertTrue(zero_overlap_eligible(self.leg(probability_over=0.64, projected_minutes=30)))
@@ -413,11 +456,10 @@ class DedicatedParlayTests(unittest.TestCase):
         self.assertGreater(zero_overlap_rank(shootout), zero_overlap_rank(role))
         self.assertLess(zero_overlap_rank({**role, "opponent_total_proxy": 100}), zero_overlap_rank(role))
 
-    def test_insufficient_players_do_not_shorten_or_weaken_tickets(self):
-        self.assertEqual(build_zero_overlap_tickets([self.leg(i) for i in range(3)]), ())
-        tickets = build_zero_overlap_tickets([self.leg(i) for i in range(8)])
+    def test_insufficient_players_do_not_shorten_tickets(self):
+        self.assertEqual(build_zero_overlap_tickets([self.core(i) for i in range(3)]), ())
+        tickets = build_zero_overlap_tickets([self.core(i) for i in range(8)])
         self.assertEqual([ticket.size for ticket in tickets], [4])
-        self.assertEqual(build_zero_overlap_tickets([self.leg(i, team="same") for i in range(15)]), ())
 
     def test_pra_projects_sum_and_requires_every_component(self):
         rows = _history([24] * 8)

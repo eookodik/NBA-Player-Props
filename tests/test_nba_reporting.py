@@ -182,10 +182,10 @@ class ReportingTests(unittest.TestCase):
         ]
         report = generate_markdown_report(
             props, generated_at=generated,
-            parlays=[{"name": "4-Leg Core", "legs": props}],
+            parlays=[{"name": "4-Leg Solid Core", "legs": props}],
         )
         tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
-        self.assertEqual(tickets.count("Unavailable:"), 3)
+        self.assertEqual(tickets.count("Unavailable:"), 2)
         self.assertNotIn("| Best (AAA) |", tickets)
         self.assertLess(individual.index("| Best (AAA) |"), individual.index("| Next (AAA) |"))
         self.assertIn("| Hit Estimate |", report)
@@ -205,7 +205,7 @@ class ReportingTests(unittest.TestCase):
         ]
         report = generate_markdown_report(
             props, generated_at=generated,
-            parlays=[{"name": "4-Leg Core", "legs": props}],
+            parlays=[{"legs": props}],
         )
         tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
         self.assertIn("| Tip-Off ET | Matchup | Player | Prop |", report)

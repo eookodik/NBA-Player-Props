@@ -255,6 +255,7 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
             **context,
             "game_id": game_id,
             "game_status": game.get("status"),
+            "game_date": game.get("game_date"),
             "home_team": game.get("home_team"),
             "away_team": game.get("away_team"),
             "team_id": player["team_id"],
