@@ -266,6 +266,27 @@ class ReportingTests(unittest.TestCase):
         for i in range(6):
             self.assertIn(f"| Lotto {i} (L{i}) |", lotto_section)
 
+    def test_three_leg_core_is_rendered_and_identified_by_actual_size(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        common = {
+            "tier": "TOP PRIORITY", "eligible": True, "side": "over",
+            "line_edge": 5, "probability_over": 0.7, "projected_minutes": 34,
+            "season_minutes": 34, "points_floor": 20, "rebounds_floor": 5,
+            "assists_floor": 4, "l10_hit_rate": 0.9, "days_rest": 1,
+        }
+        core = [
+            self._prediction(
+                f"core-{i}", f"Core {i}", "points", line=20.5,
+                game_time="2026-12-20T19:00:00-05:00", **{**common, "team": f"C{i}"},
+            )
+            for i in range(3)
+        ]
+        report = generate_markdown_report(core, parlays=build_zero_overlap_tickets(core), generated_at=generated)
+        section = report.split("### Ticket — 3-Leg Solid Core ($5.00)")[1].split("### Ticket — 6-Leg Lotto")[0]
+        self.assertNotIn("Unavailable:", section)
+        for i in range(3):
+            self.assertIn(f"| Core {i} (C{i}) |", section)
+
 
 if __name__ == "__main__":
     unittest.main()

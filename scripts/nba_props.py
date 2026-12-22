@@ -274,7 +274,14 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
             except (ValueError, TypeError, KeyError):
                 continue
             if nba_projection.zero_overlap_eligible(projection) and (
-                best is None or nba_projection.zero_overlap_rank(projection) > nba_projection.zero_overlap_rank(best)
+                best is None
+                or (
+                    nba_projection.solid_core_eligible(projection),
+                    nba_projection.zero_overlap_rank(projection),
+                ) > (
+                    nba_projection.solid_core_eligible(best),
+                    nba_projection.zero_overlap_rank(best),
+                )
             ):
                 best = projection
         if best is None:

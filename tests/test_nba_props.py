@@ -109,6 +109,34 @@ class PropsIntegrationTests(unittest.TestCase):
         data["games"][0]["game_time"] = (now - timedelta(seconds=1)).isoformat()
         self.assertEqual(nba_props._project(data, now), [])
 
+    def test_back_to_back_alpha_requires_explicit_active_feed_status(self):
+        now, day, data = slate_fixture()
+        rows = data["player_history"]["7"]["season_history"]
+        rows[-1]["game_date"] = (day - timedelta(days=1)).isoformat()
+        rows[-1]["minutes"] = 38
+        unconfirmed = nba_props._project(data, now)[0]
+        self.assertEqual(unconfirmed["injury_status"], "unknown")
+        self.assertFalse(nba_props.nba_projection.solid_core_eligible(unconfirmed))
+        data["injury_statuses"] = [{"player_id": "7", "status": "Active"}]
+        active = nba_props._project(data, now)[0]
+        self.assertTrue(nba_props.nba_projection.solid_core_eligible(active))
+        self.assertAlmostEqual(active["projected_value"], unconfirmed["projected_value"] * 0.95)
+
+    def test_core_offer_is_not_discarded_for_higher_ranked_noncore_offer(self):
+        now, day, data = slate_fixture()
+        rows = data["player_history"]["7"]["season_history"]
+        for i, row in enumerate(rows):
+            row["stats"]["points"] = 16 if i < 2 else 22
+        rows[-1]["game_date"] = (day - timedelta(days=1)).isoformat()
+        rows[-1]["minutes"] = 38
+        data["injury_statuses"] = [{"player_id": "7", "status": "Active"}]
+        data["matchup_context"]["game1"]["1"]["is_home"] = False
+        offer = data["odds_offers"][0]
+        data["odds_offers"] = [{**offer, "line": 15.5}, {**offer, "line": 16.5}]
+        pick = nba_props._project(data, now)[0]
+        self.assertEqual(pick["line"], 15.5)
+        self.assertTrue(nba_props.nba_projection.solid_core_eligible(pick))
+
     def test_empty_odds_still_grades_logged_game(self):
         now, day, data = slate_fixture()
         prior = (now - timedelta(days=1)).astimezone(nba_props.EASTERN)

@@ -41,7 +41,10 @@ CORE_MIN_MPG = 30.0
 CORE_MIN_L10_HIT_RATE = 0.80
 CORE_MIN_REST_DAYS = 1
 CORE_MAX_PLAYERS_PER_TEAM = 1
-B2B_HEAVY_MINUTES = 34.0
+B2B_ALPHA_MIN_MPG = 32.0
+B2B_ALPHA_MIN_L10_HIT_RATE = 0.85
+B2B_HEAVY_MINUTES = 38.0
+B2B_HEAVY_PROJECTION_FACTOR = 0.95
 LOTTO_MIN_HIT_ESTIMATE = 0.65
 LOTTO_MIN_THREES_LINE = 2.5
 L10_GAMES = 10
@@ -355,7 +358,7 @@ def _injury_status(player: Mapping[str, Any], target: Mapping[str, Any]) -> str:
                     break
     if isinstance(status, Mapping):
         status = status.get("status") or status.get("name")
-    return _key(status or "available")
+    return _key(status or "unknown")
 
 
 def _bounded_pace_factor(value: float) -> float:
@@ -511,6 +514,8 @@ def _offer_is_alternate(offer: Mapping[str, Any]) -> bool:
 def best_odds_offer(
     projection: PropProjection,
     offers: Iterable[Mapping[str, Any]],
+    *,
+    history_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any] | None:
     """Choose the qualifying FanDuel over with the largest unrounded cushion."""
     thresholds = _stat_thresholds(projection.market)
@@ -566,14 +571,16 @@ def best_odds_offer(
         alternate = _offer_is_alternate(offer)
         if odds < (ALT_MAX_NEGATIVE_ODDS if alternate else MAIN_MAX_NEGATIVE_ODDS):
             continue
-        cushion = projection.projected_value - line
+        hit_rate = _l10_hit_rate(history_rows, projection.market, line)
+        projected_value = _adjust_b2b_projection(projection, hit_rate)
+        cushion = projected_value - line
         tier = _tier_for(projection.market, cushion)
         if tier is None:
             continue
         probability = _probability_over(
             (),
             line,
-            projection.projected_value,
+            projected_value,
             projection.standard_deviation,
         )
         raw_unit_edge = calculate_raw_unit_edge(probability, odds)
@@ -585,6 +592,7 @@ def best_odds_offer(
             tier=tier,
             cushion=cushion,
             line_edge=cushion,
+            projected_value=projected_value,
             probability_over=probability,
             raw_unit_edge=raw_unit_edge,
         )
@@ -672,6 +680,8 @@ def project_player_prop(
     status = _injury_status(player, target)
     game_status = target.get("game_status")
     locked = _game_locked(game_status)
+    days_rest = _days_rest(season_rows, target)
+    last_game_minutes = _minutes_value(season_rows[-1]) if season_rows else None
 
     reasons = list(matchup_reasons)
     if not values:
@@ -745,12 +755,21 @@ def project_player_prop(
         team_total_proxy=target.get("team_total_proxy"),
         opponent_total_proxy=target.get("opponent_total_proxy"),
         league_team_total=target.get("league_team_total"),
+        days_rest=days_rest,
+        last_game_minutes=last_game_minutes,
     )
-    offer = best_odds_offer(preliminary, odds_offers) if projection_value is not None else None
+    offer = best_odds_offer(preliminary, odds_offers, history_rows=season_rows) if projection_value is not None else None
     if offer is None:
         reasons.append("ODDS_UNAVAILABLE")
 
     selected_line = _number(offer["line"], "offer line") if offer else initial_line
+    hit_rate = _l10_hit_rate(season_rows, market, selected_line)
+    if projection_value is not None:
+        projection_value = (
+            _number(offer["projected_value"], "projected_value")
+            if offer else _adjust_b2b_projection(preliminary, hit_rate)
+        )
+        probability = _probability_over(values, selected_line, projection_value) if values else 0.0
     if stat_limits is not None and selected_line < stat_limits[0] and not isclose(
         selected_line, stat_limits[0], rel_tol=1e-12, abs_tol=1e-12
     ):
@@ -777,6 +796,7 @@ def project_player_prop(
         **{
             **preliminary.__dict__,
             "line": selected_line,
+            "projected_value": projection_value,
             "probability_over": (
                 _number(offer["probability_over"], "probability_over")
                 if offer
@@ -796,9 +816,7 @@ def project_player_prop(
             "eligible": eligible,
             "reasons": tuple(dict.fromkeys(reasons)),
             "best_offer": offer,
-            "l10_hit_rate": _l10_hit_rate(season_rows, market, selected_line),
-            "days_rest": _days_rest(season_rows, target),
-            "last_game_minutes": _minutes_value(season_rows[-1]) if season_rows else None,
+            "l10_hit_rate": hit_rate,
         }
     )
 
@@ -1042,8 +1060,28 @@ def _back_to_back(leg: Any) -> bool:
     return _optional_number(leg, "days_rest") == 0
 
 
+def _b2b_alpha(leg: Any, hit_rate: float | None) -> bool:
+    mpg = _optional_number(leg, "season_minutes")
+    if mpg is None:
+        mpg = _optional_number(leg, "projected_minutes")
+    return (
+        _back_to_back(leg)
+        and _key(_value(leg, "injury_status")) in {"active", "available"}
+        and mpg is not None and mpg >= B2B_ALPHA_MIN_MPG
+        and hit_rate is not None and B2B_ALPHA_MIN_L10_HIT_RATE <= hit_rate <= 1
+    )
+
+
+def _adjust_b2b_projection(projection: PropProjection, hit_rate: float | None) -> float:
+    assert projection.projected_value is not None
+    minutes = _optional_number(projection, "last_game_minutes")
+    if _b2b_alpha(projection, hit_rate) and minutes is not None and minutes >= B2B_HEAVY_MINUTES:
+        return projection.projected_value * B2B_HEAVY_PROJECTION_FACTOR
+    return projection.projected_value
+
+
 def solid_core_eligible(leg: Any) -> bool:
-    """Ticket 1 gate: high-floor markets, 30+ MPG, L10 >= 80%, rested, healthy."""
+    """Ticket 1 gate: high-floor rested players and confirmed back-to-back alphas."""
     mpg = _optional_number(leg, "season_minutes")
     if mpg is None:
         mpg = _optional_number(leg, "projected_minutes")
@@ -1054,8 +1092,8 @@ def solid_core_eligible(leg: Any) -> bool:
         and _canonical_market(_value(leg, "market")) in CORE_MARKETS
         and not _unavailable_for_core(leg)
         and mpg is not None and mpg >= CORE_MIN_MPG
-        and hit_rate is not None and hit_rate >= CORE_MIN_L10_HIT_RATE
-        and rest is not None and rest >= CORE_MIN_REST_DAYS
+        and hit_rate is not None and CORE_MIN_L10_HIT_RATE <= hit_rate <= 1
+        and (rest is not None and rest >= CORE_MIN_REST_DAYS or _b2b_alpha(leg, hit_rate))
     )
 
 
@@ -1097,9 +1135,10 @@ def build_zero_overlap_tickets(legs: Sequence[Any]) -> tuple[ParlayTicket, ...]:
             teams[team] = teams.get(team, 0) + 1
             if len(selected) == size:
                 break
-        if len(selected) != size:
+        minimum = 3 if name == SOLID_CORE_NAME else size
+        if len(selected) < minimum:
             continue
-        output.append(ParlayTicket(number, tuple(selected), size, sum(_raw_edge(leg) for leg in selected), name, stake))
+        output.append(ParlayTicket(number, tuple(selected), len(selected), sum(_raw_edge(leg) for leg in selected), name, stake))
         used.update(selected_players)
     return tuple(output)
 

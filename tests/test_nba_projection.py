@@ -402,11 +402,69 @@ class DedicatedParlayTests(unittest.TestCase):
         self.assertTrue(solid_core_eligible(self.core()))
         for changes in (
             {"market": "threes"}, {"market": "assists"}, {"l10_hit_rate": 0.7}, {"l10_hit_rate": None},
-            {"days_rest": 0}, {"days_rest": None}, {"season_minutes": 29.9},
+            {"days_rest": None}, {"season_minutes": 29.9},
             {"injury_status": "questionable"}, {"injury_status": "out"}, {"injury_status": "doubtful"},
         ):
             with self.subTest(changes=changes):
                 self.assertFalse(solid_core_eligible(self.core(**changes)))
+
+    def test_back_to_back_alpha_requires_all_thresholds_and_confirmed_status(self):
+        alpha = self.core(days_rest=0, season_minutes=32, l10_hit_rate=0.85, injury_status="active")
+        self.assertTrue(solid_core_eligible(alpha))
+        for changes in (
+            {"season_minutes": 31.99}, {"l10_hit_rate": 0.849},
+            {"l10_hit_rate": None}, {"injury_status": "questionable"},
+            {"injury_status": "unknown"}, {"injury_status": None},
+        ):
+            with self.subTest(changes=changes):
+                leg = {**alpha, **changes}
+                self.assertFalse(solid_core_eligible(leg))
+                self.assertTrue(lotto_eligible(leg))
+
+    def test_core_builds_three_or_four_legs_without_weakening_constraints(self):
+        for count in (2, 3, 4, 5):
+            with self.subTest(count=count):
+                tickets = build_zero_overlap_tickets([self.core(i) for i in range(count)])
+                if count < 3:
+                    self.assertEqual(tickets, ())
+                else:
+                    self.assertEqual(tickets[0].size, min(count, 4))
+                    self.assertEqual(len(tickets[0].legs), min(count, 4))
+                    self.assertEqual(tickets[0].stake, 5.0)
+        legs = [self.core(0), self.core(1), self.core(2, team="T1")]
+        self.assertEqual(build_zero_overlap_tickets(legs), ())
+
+    def test_back_to_back_heavy_alpha_projection_is_adjusted_before_offer_selection(self):
+        rows = _history([23, 24, 25, 26, 27, 23, 24, 25, 26, 27], minutes=32)
+        target = _target(game_date="2026-01-11")
+        rows[-1]["minutes"] = 38
+        offers = [_offer(20.5), _offer(21.5)]
+        heavy = project_player_prop(_player(status="active"), "points", rows, target, line=20.5, odds_offers=offers)
+        rows[-1]["minutes"] = 37.99
+        light = project_player_prop(_player(status="active"), "points", rows, target, line=20.5, odds_offers=offers)
+        self.assertAlmostEqual(heavy.projected_value, light.projected_value * 0.95)
+        self.assertAlmostEqual(heavy.line_edge, heavy.projected_value - heavy.line)
+        self.assertLess(heavy.probability_over, light.probability_over)
+        self.assertEqual(heavy.line, 20.5)
+        self.assertTrue(solid_core_eligible(heavy))
+
+        rows[-1]["minutes"] = 38
+        unknown = project_player_prop(_player(status=None), "points", rows, target, line=20.5, odds_offers=offers)
+        self.assertAlmostEqual(unknown.projected_value, light.projected_value)
+        self.assertFalse(solid_core_eligible(unknown))
+        rested = project_player_prop(_player(status="active"), "points", rows, _target(game_date="2026-01-12"), line=20.5, odds_offers=offers)
+        self.assertAlmostEqual(rested.projected_value, light.projected_value)
+
+    def test_haircut_uses_each_offer_l10_and_can_reject_an_offer(self):
+        rows = _history([21, 21, 25, 25, 25, 25, 25, 25, 25, 25], minutes=32)
+        rows[-1]["minutes"] = 38
+        target = _target(game_date="2026-01-11")
+        player = _player(status="active")
+        # 20.5 has a 100% hit rate and is haircutted; 21.5 has 80% and is not.
+        projection = project_player_prop(player, "points", rows, target, line=20.5, odds_offers=[_offer(20.5), _offer(21.5)])
+        self.assertEqual(projection.line, 21.5)
+        self.assertAlmostEqual(projection.projected_value, projection.season_average * 0.6 + projection.recent_average * 0.4)
+        self.assertFalse(solid_core_eligible(projection))
 
     def test_core_allows_one_player_per_team(self):
         legs = [self.core(i, team="same") for i in range(4)]
@@ -469,8 +527,8 @@ class DedicatedParlayTests(unittest.TestCase):
         self.assertGreater(zero_overlap_rank(shootout), zero_overlap_rank(role))
         self.assertLess(zero_overlap_rank({**role, "opponent_total_proxy": 100}), zero_overlap_rank(role))
 
-    def test_insufficient_players_do_not_shorten_tickets(self):
-        self.assertEqual(build_zero_overlap_tickets([self.core(i) for i in range(3)]), ())
+    def test_insufficient_players_do_not_shorten_lotto(self):
+        self.assertEqual(build_zero_overlap_tickets([self.lotto(i) for i in range(5)]), ())
         tickets = build_zero_overlap_tickets([self.core(i) for i in range(8)])
         self.assertEqual([ticket.size for ticket in tickets], [4])
 

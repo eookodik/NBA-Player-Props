@@ -43,8 +43,8 @@ inputs, missing configuration, and publication failures still fail explicitly.
 
 Only FanDuel overs are considered. Main markets must be priced at -135 or
 better; alternate markets must be -185 or better. For each player and
-statistic, the qualifying option with the greatest projection-minus-line
-cushion is selected. An alternate such as 15+ points is an over 14.5 line;
+statistic, qualifying options eligible for the Solid Core are preferred,
+then ranked by the ticket score. An alternate such as 15+ points is an over 14.5 line;
 always check the line and odds shown in the report before placing a bet.
 
 | Statistic | Minimum line | Strong lean cushion | Top priority cushion |
@@ -63,16 +63,21 @@ guarantee.
 
 ## Dedicated zero-overlap tickets
 
-The report allocates two tickets, in order: **4-Leg Solid Core** ($5.00) and
+The report allocates two tickets, in order: **3-to-4-Leg Solid Core** ($5.00) and
 the optional **6-Leg Lotto** ($2.00).
 
 **Official gate.** Out and Doubtful players are excluded everywhere.
 Questionable players are capped below TOP PRIORITY and kept off the Solid Core.
-Players on 0 days of rest (back-to-back) are kept off the Solid Core.
+Players on 0 days of rest (back-to-back) qualify for the Solid Core only with
+explicit active/available status, 32+ MPG, and an 85%+ L10 hit rate. If they
+played 38+ minutes yesterday, their projection is reduced by 5% before
+offer selection and qualification. An absent injury listing is not a
+confirmation of active status.
 
 **Ticket 1 — Solid Core.** Rebounds, Points + Rebounds + Assists, or Points
 only; 30+ MPG; at least 8 of the last 10 games over the line (80% L10 hit
-rate); at least 1 day of rest; no Made Threes; at most 1 player per team.
+rate); at least 1 day of rest unless the back-to-back alpha exception applies;
+no Made Threes; at most 1 player per team.
 If any of the last ten games lacks the relevant statistic, or rest is
 unknown, the player does not qualify for the Solid Core.
 
@@ -102,8 +107,9 @@ These are heuristics, not confirmed starters, sportsbook Over totals, or a
 calibrated usage percentage. DET @ BOS is boosted only when its data supports it.
 
 There is no repeated player within or across tickets, at most one player per
-team on the Solid Core, and at most two on the Lotto. Insufficient qualifying players produce an explicit
-unavailable message, never a shortened or weaker ticket. The full individual
+team on the Solid Core, and at most two on the Lotto. The Solid Core requires
+at least three qualifying players and uses up to four; the Lotto requires six.
+Fewer qualifying players produce an explicit unavailable message. The full individual
 table retains all qualifying markets, ordered by ranking; ticket tables use ET
 tip-off order. Both tables show the away-at-home matchup and player team;
 missing matchup data is shown as unavailable. Hit Estimate is an uncalibrated
