@@ -115,6 +115,22 @@ class NbaDataTests(unittest.TestCase):
         self.assertEqual(derived["1"]["threes"], 2)
         self.assertIsNotNone(derived["1"]["pace"])
 
+    def test_season_gamelog_excludes_dnp_and_missing_minutes(self):
+        payload = {
+            "names": ["MIN", "PTS", "REB", "AST", "3PT"],
+            "events": {
+                str(index): {"gameDate": f"2026-01-0{index}T19:00:00-05:00"}
+                for index in (1, 2, 3)
+            },
+            "seasonTypes": [{"categories": [{"events": [
+                {"eventId": "1", "stats": ["30", "20", "5", "5", "3-8"]},
+                {"eventId": "2", "stats": ["0", "0", "0", "0", "0-0"]},
+                {"eventId": "3", "stats": ["DNP", "0", "0", "0", "0-0"]},
+            ]}]}],
+        }
+        rows = nba_data._normalize_gamelog(payload, self.player, 2026)
+        self.assertEqual([row["game_id"] for row in rows], ["1"])
+
     def test_odds_endpoints_use_required_queries_and_new_york_date_filter(self):
         seen = []
 
@@ -374,22 +390,48 @@ class NbaDataTests(unittest.TestCase):
                 return summary
             self.fail(f"Unexpected endpoint: {path}")
 
+        gamelog = {
+            "names": ["MIN", "PTS", "REB", "AST", "3PT"],
+            "events": {
+                str(index): {
+                    "gameDate": (day - timedelta(days=index + 1)).isoformat() + "T19:00:00-05:00",
+                }
+                for index in range(15)
+            },
+            "seasonTypes": [{"categories": [{"events": [
+                {"eventId": str(index), "stats": ["32:30", "19", "5", "4", "3-8"]}
+                for index in range(15)
+            ]}]}],
+        }
         with patch.object(nba_data, "fetch_odds_events", return_value=[{
             "id": "odds", "home_team": "Team 1", "away_team": "Team 2",
             "commence_time": event("upcoming", day)["date"],
         }]), patch.object(nba_data, "fetch_event_odds", return_value={
             "commence_time": event("upcoming", day)["date"],
             "bookmakers": [{"key": "fanduel", "markets": [{
-                "key": "player_points", "outcomes": [{
-                    "name": "Over", "description": "Player 1", "point": 10.5, "price": -110,
-                }],
+                "key": "player_rebounds", "outcomes": [
+                    {"name": "Over", "description": name, "point": 5.5, "price": -135}
+                    for name in ("Player 1", "Player 3")
+                ],
             }]}],
-        }), patch.object(nba_data, "fetch_injuries", return_value={"injuries": []}):
+        }), patch.object(nba_data, "fetch_injuries", return_value={"injuries": []}), \
+             patch.object(nba_data, "fetch_team_roster", return_value={
+                 "athletes": [{"id": "3", "displayName": "Player 3"}],
+             }), \
+             patch.object(nba_data, "fetch_player_gamelog", return_value=gamelog) as fetch_log:
             result = nba_data.acquire_nba_data(day, api_key="unit-test-key", fetcher=fetcher)
+            fetch_log.return_value = None
+            incomplete = nba_data.acquire_nba_data(day, api_key="unit-test-key", fetcher=fetcher)
+        self.assertEqual(fetch_log.call_count, 4)
+        self.assertFalse(incomplete["player_history"]["1"]["season_history_complete"])
+        self.assertIn("player_gamelog:1:unavailable", incomplete["errors"])
+        self.assertTrue(result["player_history"]["3"]["season_history_complete"])
+        self.assertEqual(result["player_history"]["3"]["season_games"], 15)
         self.assertEqual(seen_summaries[0], "recent")
         self.assertIn("unavailable", seen_summaries)
         history = result["player_history"]["1"]["season_history"]
-        self.assertEqual(len(history), 1)
+        self.assertEqual(len(history), 15)
+        self.assertTrue(result["player_history"]["1"]["season_history_complete"])
         self.assertEqual(history[0]["minutes"], 32.5)
         self.assertEqual(history[0]["stats"]["threes"], 3)
         self.assertEqual(history[0]["stats"]["assists"], 4)

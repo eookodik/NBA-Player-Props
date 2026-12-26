@@ -13,6 +13,7 @@ import tempfile
 import unicodedata
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, time, timezone
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
@@ -250,6 +251,12 @@ def _records(value: Any) -> list[dict[str, Any]]:
 
 def _normalise_prediction(record: Mapping[str, Any]) -> dict[str, Any]:
     row = {field: _text(record.get(field)) for field in CSV_FIELDS}
+    for field in (
+        "parlay_only", "point_spread", "l10_hit_rate", "projected_minutes",
+        "season_minutes", "days_rest", "injury_status", "primary_star",
+    ):
+        if field in record:
+            row[field] = record[field]
     for field in ("home_team", "away_team"):
         row[field] = _team_name(record.get(field))
     if not row["projection"]:
@@ -304,7 +311,7 @@ def _normalise_prediction(record: Mapping[str, Any]) -> dict[str, Any]:
 
 def _market_components(market: Any) -> tuple[str, ...]:
     raw = _key(market).replace("player ", "").replace("player_", "")
-    compact = raw.replace(" ", "_")
+    compact = raw.replace(" ", "_").removesuffix("_alternate")
     if compact in _COMPOSITE_MARKETS:
         return _COMPOSITE_MARKETS[compact]
     for stat, names in _STAT_ALIASES.items():
@@ -886,20 +893,28 @@ def generate_markdown_report(
         )
     lines.extend([
         "## Zero-Overlap NBA Player Prop Parlays", "",
-        "Official gate: Out/Doubtful players are excluded, Questionable players are capped below "
-        "TOP PRIORITY and kept off the Solid Core. Back-to-back players require confirmed active status, "
-        "32+ MPG and an 85%+ L10 hit rate for the Solid Core; a 5% projection haircut applies "
-        "if they played 38+ minutes yesterday.",
+        "Alt PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games "
+        "played, and 22.0 season PRA per game. Pure Points props are excluded.",
         "",
-        "**Ticket 1 — 3-to-4-Leg Solid Core ($5.00):** Rebounds, Points + Rebounds + Assists, or Points only; "
-        "30+ MPG; cleared the line in 8+ of the last 10 games (80%+); no Made Threes; "
-        "max 1 player per team.",
+        "Three-pointers are limited to Over 2.5 (3+) for players with at least 5.5 "
+        "season 3PA/game and 34% season 3P%. Other lines are blocked.",
         "",
-        "**Ticket 2 — 6-Leg Iffy / High-Upside Lotto ($2.00 optional):** Made Threes (Over 2.5), "
-        "back-to-back players not used in the Core, and streaky scorers (65%–79% hit estimate), kept separate so volatile legs "
-        "never sink the Solid Core.",
+        "Straight-bet prices must be -115 through -185. Alternate legs priced down to -265 "
+        "are parlay-only and require at least 68% model hit probability. If a spread "
+        "is available, its absolute value must be under 11.5 points.",
         "",
-        "No player repeats within or across tickets. Hit estimates are model estimates, not guarantees.",
+        "**Core Parlay Ring ($5.00):** one ticket of 2–3 high-probability Rebounds, Assists, "
+        "or PRA legs, with +180 to +380 combined odds. At least 68% model hit probability "
+        "and 80% L10 hit rate are required. No player repeats within or across tickets. "
+        "Combined odds are estimates; confirm the sportsbook price, especially for same-game legs.",
+        "",
+        "Out/Doubtful players are excluded; Questionable players are kept off the ring. "
+        "Back-to-back players require confirmed active status, 32+ MPG, and an 85%+ L10 hit "
+        "rate; a 5% projection haircut applies after 38+ minutes the previous day. Hit "
+        "estimates are model estimates, not guarantees.",
+        "",
+        "Season role and shooting eligibility are derived from season game logs; "
+        "missing usage, experience, rookie flag, or spread alone does not disqualify a player.",
         "",
     ])
     accepted: list[dict[str, Any]] = []
@@ -910,64 +925,119 @@ def generate_markdown_report(
         legs = ticket.get("legs", ticket.get("props", []))
         if isinstance(legs, Sequence) and not isinstance(legs, (str, bytes)):
             leg_rows = [_parlay_leg_mapping(leg) for leg in legs]
-            players = [
-                "".join(char for char in unicodedata.normalize("NFKD", _key(row.get("player"))) if char.isalnum())
-                or _key(row.get("player_id")) for row in leg_rows
+            player_keys = [
+                {
+                    key for key in (
+                        "name:" + "".join(
+                            char for char in unicodedata.normalize(
+                                "NFKD", _key(row.get("player"))
+                            ) if char.isalnum()
+                        ),
+                        "id:" + _key(row.get("player_id")),
+                    ) if key.split(":", 1)[1]
+                }
+                for row in leg_rows
             ]
             teams = [_key(row.get("team")) for row in leg_rows]
+            combined_odds = _numeric(ticket.get("combined_odds"))
             eligible = (
                 len(leg_rows) == len(legs)
-                and all(players)
-                and len(set(players)) == len(players)
-                and not (set(players) & players_in_tickets)
+                and all(player_keys)
+                and all(
+                    not first & second
+                    for first, second in combinations(player_keys, 2)
+                )
+                and not any(set(keys) & players_in_tickets for keys in player_keys)
                 and all(
                     not _is_started(row, timestamp) and not _is_unavailable(row)
                     for row in leg_rows
                 )
-                and 3 <= len(leg_rows) <= 7
-            )
-            # Keep the selector's max-two-per-team constraint intact.
-            eligible = eligible and all(
-                team == "" or teams.count(team) <= 2 for team in set(teams)
-            )
-            if ticket.get("name") == "4-Leg Solid Core":
-                eligible = eligible and len(set(teams)) == len(teams)
-            if ticket.get("name"):
-                allowed_sizes = {"4-Leg Solid Core": {3, 4}, "6-Leg Lotto": {6}}.get(ticket["name"], set())
-                eligible = eligible and len(leg_rows) in allowed_sizes and all(
-                    (probability := _numeric(row.get("probability_over"))) is not None
-                    and 0.64 <= probability <= 1 for row in leg_rows
+                and 2 <= len(leg_rows) <= 3
+                and combined_odds is not None
+                and 180 <= combined_odds <= 380
+                and all(
+                    _key(row.get("market")) in {"pra", "points rebounds assists", "rebounds", "assists"}
+                    for row in leg_rows
                 )
-            if eligible and len(accepted) < 3:
+                and all(
+                    (probability := _numeric(row.get("probability_over"))) is not None
+                    and 0.68 <= probability <= 1
+                    for row in leg_rows
+                )
+                and all(
+                    (odds := _numeric(row.get("odds"))) is not None
+                    and (
+                        -265 <= odds < -185
+                        if row.get("parlay_only")
+                        else -185 <= odds <= -115
+                    )
+                    for row in leg_rows
+                )
+                and all(
+                    (_numeric(row.get("season_minutes")) or 0) >= 28
+                    and bool(row.get("primary_star"))
+                    and (_numeric(row.get("l10_hit_rate")) or 0) >= 0.80
+                    and (_numeric(row.get("line_edge", row.get("edge"))) or 0) > 0
+                    and _key(row.get("injury_status") or "available")
+                    not in {"out", "doubtful", "questionable"}
+                    for row in leg_rows
+                )
+                and all(
+                    not row.get("parlay_only")
+                    or (
+                        (probability := _numeric(row.get("probability_over"))) is not None
+                        and probability >= 0.68
+                        and (
+                            (spread := _numeric(row.get("point_spread"))) is None
+                            or abs(spread) < 11.5
+                        )
+                    )
+                    for row in leg_rows
+                )
+            )
+            eligible = eligible and all(
+                team == "" or teams.count(team) == 1 for team in set(teams)
+            )
+            eligible = eligible and ticket.get("name") == "Core Parlay Ring"
+            if eligible and not accepted:
                 ticket = dict(ticket)
                 ticket["legs"] = leg_rows
                 accepted.append(ticket)
-                players_in_tickets.update(players)
-    dedicated = {ticket.get("name"): ticket for ticket in accepted if ticket.get("name")}
-    if dedicated or not accepted:
-        for name, stake in (("4-Leg Solid Core", "$5.00"), ("6-Leg Lotto", "$2.00 Optional")):
-            ticket = dedicated.get(name)
-            display_name = f"{len(ticket['legs'])}-Leg Solid Core" if ticket and name == "4-Leg Solid Core" else name
-            lines.extend([f"### Ticket — {display_name} ({stake})", ""])
-            if ticket is None:
-                lines.extend(_prop_table([]))
-                lines.append("")
-                lines.extend(["Unavailable: insufficient qualifying unique players under the team limit.", ""])
-            else:
-                lines.extend(_prop_table(sorted(ticket["legs"], key=_prop_sort_key)))
-                lines.append("")
+                players_in_tickets.update(
+                    key for keys in player_keys for key in keys
+                )
+    lines.extend(["### Core Parlay Ring ($5.00)", ""])
+    if not accepted:
+        lines.extend(_prop_table([]))
+        lines.extend([
+            "",
+            "Unavailable: fewer than 2 qualifying unique players or no 2–3-leg "
+            "combination falls within +180 to +380.",
+            "",
+        ])
     else:
-        for index, ticket in enumerate(accepted, 1):
-            legs = ticket["legs"]
-            legs.sort(key=_prop_sort_key)
-            lines.extend([f"### Parlay {index} · {len(legs)} legs", ""])
-            lines.extend(_prop_table(legs))
-            lines.append("")
+        ticket = accepted[0]
+        legs = sorted(ticket["legs"], key=_prop_sort_key)
+        combined = _numeric(ticket.get("combined_odds"))
+        lines.extend([
+            f"Combined odds: {'+' if combined and combined > 0 else ''}{combined:.0f}",
+            "",
+        ])
+        lines.extend(_prop_table(legs))
+        lines.append("")
 
     lines.extend(["## Top Individual NBA Player Prop Plays", ""])
     individual_plays = [
         row for row in rows
         if _key(row.get("tier")) in {_key("TOP PRIORITY"), _key("STRONG LEAN")}
+        and _market_components(row.get("market")) != ("points",)
+        and (
+            _market_components(row.get("market")) != ("threes",)
+            or _numeric(row.get("line")) == 2.5
+        )
+        and not row.get("parlay_only")
+        and (odds := _numeric(row.get("odds"))) is not None
+        and -185 <= odds <= -115
     ]
     if individual_plays:
         lines.extend(_prop_table(individual_plays))

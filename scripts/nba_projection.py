@@ -6,7 +6,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
-from math import erf, floor, isclose, isfinite, sqrt
+from itertools import combinations
+from math import erf, floor, isclose, isfinite, prod, sqrt
 from statistics import mean, stdev
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -15,11 +16,15 @@ SEASON_WEIGHT = 0.60
 RECENT_WEIGHT = 0.40
 RECENT_GAMES = 7
 MIN_SEASON_MINUTES = 24.0
-MAIN_MAX_NEGATIVE_ODDS = -135
-ALT_MAX_NEGATIVE_ODDS = -185
+MAIN_MAX_NEGATIVE_ODDS = -115
+MIN_STRAIGHT_ODDS = -185
+PARLAY_ONLY_ALT_MIN_ODDS = -265
+ALT_MAX_NEGATIVE_ODDS = PARLAY_ONLY_ALT_MIN_ODDS
+PARLAY_ONLY_MIN_HIT_ESTIMATE = 0.68
+MAX_NON_BLOWOUT_SPREAD = 11.5
 MAX_PARLAY_TICKETS = 3
 MIN_PARLAY_SIZE = 3
-MAX_PARLAY_SIZE = 7
+MAX_PARLAY_SIZE = 3
 MAX_PLAYERS_PER_TEAM = 2
 MIN_PACE_FACTOR = 0.85
 MAX_PACE_FACTOR = 1.15
@@ -32,12 +37,14 @@ STAT_THRESHOLDS: dict[str, tuple[float, float, float]] = {
     "threes": (1.5, 0.65, 1.0),
     "pra": (20.5, 4.0, 6.0),
 }
-SOLID_CORE_NAME = "4-Leg Solid Core"
-LOTTO_NAME = "6-Leg Lotto"
-ZERO_OVERLAP_TICKETS = ((4, SOLID_CORE_NAME, 5.00), (6, LOTTO_NAME, 2.00))
+SOLID_CORE_NAME = "Core Parlay Ring"
 MIN_HIT_ESTIMATE = 0.64
-CORE_MARKETS = frozenset({"rebounds", "pra", "points"})
-CORE_MIN_MPG = 30.0
+CORE_MARKETS = frozenset({"rebounds", "assists", "pra"})
+PRIORITY_MARKETS = frozenset({"rebounds", "assists", "pra"})
+CORE_MIN_MPG = 28.0
+MIN_SEASON_GAMES = 15
+MIN_SEASON_PRA = 22.0
+CORE_MIN_HIT_ESTIMATE = 0.68
 CORE_MIN_L10_HIT_RATE = 0.80
 CORE_MIN_REST_DAYS = 1
 CORE_MAX_PLAYERS_PER_TEAM = 1
@@ -45,9 +52,10 @@ B2B_ALPHA_MIN_MPG = 32.0
 B2B_ALPHA_MIN_L10_HIT_RATE = 0.85
 B2B_HEAVY_MINUTES = 38.0
 B2B_HEAVY_PROJECTION_FACTOR = 0.95
-LOTTO_MIN_HIT_ESTIMATE = 0.65
-LOTTO_MIN_THREES_LINE = 2.5
 L10_GAMES = 10
+SHOOTER_MIN_ATTEMPTS_PER_GAME = 5.5
+SHOOTER_MIN_THREE_POINT_PERCENTAGE = 34.0
+MAX_THREES_LINE = 2.5
 
 
 @dataclass(frozen=True)
@@ -84,16 +92,19 @@ class PropProjection:
     reasons: tuple[str, ...] = ()
     injury_status: str | None = None
     best_offer: Mapping[str, Any] | None = None
-    points_floor: float | None = None
-    rebounds_floor: float | None = None
-    assists_floor: float | None = None
-    usage_proxy: float | None = None
     team_total_proxy: float | None = None
     opponent_total_proxy: float | None = None
     league_team_total: float | None = None
     l10_hit_rate: float | None = None
     days_rest: int | None = None
     last_game_minutes: float | None = None
+    primary_star: bool = False
+    season_games: int = 0
+    season_pra: float | None = None
+    season_three_pa_per_game: float | None = None
+    season_three_pct: float | None = None
+    point_spread: float | None = None
+    parlay_only: bool = False
 
     @property
     def cushion(self) -> float | None:
@@ -132,6 +143,7 @@ class ParlayTicket:
     combined_raw_unit_edge: float
     name: str | None = None
     stake: float | None = None
+    combined_odds: float | None = None
 
 
 def _number(value: Any, name: str) -> float:
@@ -566,11 +578,13 @@ def best_odds_offer(
             line, minimum_line, rel_tol=1e-12, abs_tol=1e-12
         ):
             continue
+        if _canonical_market(projection.market) == "points":
+            continue
+        if _canonical_market(projection.market) == "threes" and line != MAX_THREES_LINE:
+            continue
         if odds == 0:
             continue
         alternate = _offer_is_alternate(offer)
-        if odds < (ALT_MAX_NEGATIVE_ODDS if alternate else MAIN_MAX_NEGATIVE_ODDS):
-            continue
         hit_rate = _l10_hit_rate(history_rows, projection.market, line)
         projected_value = _adjust_b2b_projection(projection, hit_rate)
         cushion = projected_value - line
@@ -583,6 +597,21 @@ def best_odds_offer(
             projected_value,
             projection.standard_deviation,
         )
+        parlay_only = False
+        if MIN_STRAIGHT_ODDS <= odds <= MAIN_MAX_NEGATIVE_ODDS:
+            pass
+        elif (
+            alternate
+            and PARLAY_ONLY_ALT_MIN_ODDS <= odds < MIN_STRAIGHT_ODDS
+            and probability >= PARLAY_ONLY_MIN_HIT_ESTIMATE
+            and (
+                projection.point_spread is None
+                or abs(projection.point_spread) < MAX_NON_BLOWOUT_SPREAD
+            )
+        ):
+            parlay_only = True
+        else:
+            continue
         raw_unit_edge = calculate_raw_unit_edge(probability, odds)
         selected = dict(offer)
         selected.update(
@@ -595,6 +624,7 @@ def best_odds_offer(
             projected_value=projected_value,
             probability_over=probability,
             raw_unit_edge=raw_unit_edge,
+            parlay_only=parlay_only,
         )
         candidates.append((cushion, raw_unit_edge, selected))
     if not candidates:
@@ -655,9 +685,23 @@ def project_player_prop(
     season_minutes = [
         row_minutes
         for row in season_rows
-        if (row_minutes := _minutes_value(row)) is not None
+        if (row_minutes := _minutes_value(row)) is not None and row_minutes > 0
     ]
     season_mpg = mean(season_minutes) if season_minutes else None
+    season_pra_values = [
+        _market_value(row.get("stats") or {}, "pra") for row in season_rows
+    ]
+    season_pra = (
+        mean(season_pra_values)
+        if season_pra_values and all(value is not None for value in season_pra_values)
+        else None
+    )
+    three_attempts, three_percentage = _three_point_profile(season_rows)
+    primary_star = (
+        season_mpg is not None and season_mpg >= CORE_MIN_MPG
+        and len(season_minutes) >= MIN_SEASON_GAMES
+        and season_pra is not None and season_pra >= MIN_SEASON_PRA
+    )
     projected_minutes = None
     if season_mpg is not None:
         if recent_minutes:
@@ -692,7 +736,8 @@ def project_player_prop(
     if season_mpg is None:
         reasons.append("MINUTES_UNAVAILABLE")
     elif (
-        season_mpg < _number(min_minutes, "min_minutes")
+        _canonical_market(market) != "threes"
+        and season_mpg < _number(min_minutes, "min_minutes")
         and not isclose(
             season_mpg,
             _number(min_minutes, "min_minutes"),
@@ -705,6 +750,19 @@ def project_player_prop(
         reasons.append("INJURY_OUT")
     if locked:
         reasons.append("GAME_LOCK")
+    if _canonical_market(market) == "points":
+        reasons.append("POINTS_BLOCKED")
+    elif _canonical_market(market) in PRIORITY_MARKETS:
+        if not primary_star:
+            reasons.append("SEASON_ROLE_NOT_QUALIFIED")
+    elif _canonical_market(market) == "threes":
+        if three_attempts is None or three_percentage is None:
+            reasons.append("THREE_POINT_PROFILE_UNAVAILABLE")
+        elif (
+            three_attempts < SHOOTER_MIN_ATTEMPTS_PER_GAME
+            or three_percentage < SHOOTER_MIN_THREE_POINT_PERCENTAGE
+        ):
+            reasons.append("NOT_QUALIFIED_VOLUME_SHOOTER")
 
     stat_limits = _stat_thresholds(market)
     if stat_limits is None:
@@ -748,10 +806,12 @@ def project_player_prop(
         defense_factor=defense_factor,
         injury_status=status,
         reasons=tuple(dict.fromkeys(reasons)),
-        points_floor=_history_floor(season_rows, "points"),
-        rebounds_floor=_history_floor(season_rows, "rebounds"),
-        assists_floor=_history_floor(season_rows, "assists"),
-        usage_proxy=_usage_proxy(season_rows),
+        primary_star=primary_star,
+        season_games=len(season_minutes),
+        season_pra=season_pra,
+        season_three_pa_per_game=three_attempts,
+        season_three_pct=three_percentage,
+        point_spread=_optional_number(target, "point_spread"),
         team_total_proxy=target.get("team_total_proxy"),
         opponent_total_proxy=target.get("opponent_total_proxy"),
         league_team_total=target.get("league_team_total"),
@@ -817,8 +877,44 @@ def project_player_prop(
             "reasons": tuple(dict.fromkeys(reasons)),
             "best_offer": offer,
             "l10_hit_rate": hit_rate,
+            "parlay_only": bool(offer and offer.get("parlay_only")),
         }
     )
+
+
+def _three_point_profile(
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[float | None, float | None]:
+    if not rows:
+        return None, None
+    attempts: list[float] = []
+    makes: list[float] = []
+    for row in rows:
+        stats = row.get("stats")
+        if not isinstance(stats, Mapping):
+            return None, None
+        made = _market_value(stats, "threes")
+        raw_attempts = next(
+            (
+                stats[key] for key in (
+                    "3pt_attempted", "three_point_field_goals_attempted",
+                    "three_pointers_attempted", "3pta",
+                ) if key in stats
+            ),
+            None,
+        )
+        try:
+            attempts_value = _number(raw_attempts, "three-point attempts")
+        except ValueError:
+            return None, None
+        if made is None or attempts_value < 0 or made < 0 or made > attempts_value:
+            return None, None
+        makes.append(made)
+        attempts.append(attempts_value)
+    total_attempts = sum(attempts)
+    if total_attempts <= 0:
+        return None, None
+    return total_attempts / len(rows), 100 * sum(makes) / total_attempts
 
 
 def project_prop(
@@ -896,7 +992,7 @@ def apply_guardrails(
         reasons.append("PLAYER_STATS_UNAVAILABLE")
     if projection.season_minutes is None:
         reasons.append("MINUTES_UNAVAILABLE")
-    elif projection.season_minutes < MIN_SEASON_MINUTES and not isclose(
+    elif _canonical_market(projection.market) != "threes" and projection.season_minutes < MIN_SEASON_MINUTES and not isclose(
         projection.season_minutes,
         MIN_SEASON_MINUTES,
         rel_tol=1e-12,
@@ -968,8 +1064,11 @@ def _raw_edge(leg: Any) -> float:
 
 
 def _eligible_leg(leg: Any) -> bool:
+    market = _canonical_market(_value(leg, "market"))
     return (
         bool(_value(leg, "eligible", True))
+        and market != "points"
+        and (market != "threes" or _optional_number(leg, "line") == MAX_THREES_LINE)
         and _value(leg, "side", "over") == "over"
         and not bool(_value(leg, "locked", False))
         and not _game_locked(_value(leg, "game_status"))
@@ -977,29 +1076,6 @@ def _eligible_leg(leg: Any) -> bool:
         and bool(_player_identity(leg))
         and bool(_team_identity(leg))
     )
-
-
-def _history_floor(rows: Sequence[Mapping[str, Any]], market: str) -> float | None:
-    values = sorted(
-        value for row in rows
-        if isinstance(row.get("stats"), Mapping)
-        and (value := _market_value(row["stats"], market)) is not None
-    )
-    return values[floor(0.2 * (len(values) - 1))] if values else None
-
-
-def _usage_proxy(rows: Sequence[Mapping[str, Any]]) -> float | None:
-    rates = []
-    for row in rows:
-        minutes = _minutes_value(row)
-        stats = row.get("stats") or {}
-        if not isinstance(stats, Mapping):
-            continue
-        points = _market_value(stats, "points")
-        assists = _market_value(stats, "assists")
-        if minutes and points is not None and assists is not None:
-            rates.append((points + 2 * assists) / minutes)
-    return mean(rates) if rates else None
 
 
 def _optional_number(leg: Any, key: str) -> float | None:
@@ -1011,23 +1087,45 @@ def _optional_number(leg: Any, key: str) -> float | None:
 
 
 def zero_overlap_eligible(leg: Any) -> bool:
-    """Fail closed on hit estimate, primary minutes, and empirical role floors."""
+    """Apply ticket-wide hit, price and minutes guardrails."""
     probability = _optional_number(leg, "probability_over")
     minutes = _optional_number(leg, "projected_minutes")
-    points = _optional_number(leg, "points_floor")
-    rebounds = _optional_number(leg, "rebounds_floor")
-    assists = _optional_number(leg, "assists_floor")
     line = _optional_number(leg, "line")
-    backed = (rebounds is not None and rebounds >= 8) or (assists is not None and assists >= 8)
+    odds = _optional_number(leg, "odds")
+    market = _canonical_market(_value(leg, "market"))
+    parlay_only = bool(_value(leg, "parlay_only", False))
+    best_offer = _value(leg, "best_offer")
+    alternate_offer = (
+        isinstance(best_offer, Mapping) and _offer_is_alternate(best_offer)
+    )
+    spread = _optional_number(leg, "point_spread")
     return (
         _eligible_leg(leg)
+        and market != "points"
         and probability is not None and MIN_HIT_ESTIMATE <= probability <= 1
-        and minutes is not None and minutes >= 30
+        and odds is not None
+        and (
+            (
+                parlay_only
+                and alternate_offer
+                and PARLAY_ONLY_ALT_MIN_ODDS <= odds < MIN_STRAIGHT_ODDS
+            )
+            or (
+                not parlay_only
+                and MIN_STRAIGHT_ODDS <= odds <= MAIN_MAX_NEGATIVE_ODDS
+            )
+        )
+        and (
+            not parlay_only
+            or (
+                probability >= PARLAY_ONLY_MIN_HIT_ESTIMATE
+                and (spread is None or abs(spread) < MAX_NON_BLOWOUT_SPREAD)
+            )
+        )
+        and minutes is not None
         and _cushion(leg) > 0
         and line is not None
-        and points is not None
-        and (points >= 15.5 or backed)
-        and (_canonical_market(_value(leg, "market")) != "points" or line >= 15.5 or backed)
+        and (market != "threes" or line == MAX_THREES_LINE)
     )
 
 
@@ -1036,12 +1134,10 @@ def zero_overlap_rank(leg: Any) -> float:
     probability = _optional_number(leg, "probability_over") or 0
     line = _optional_number(leg, "line") or 1
     pace = _optional_number(leg, "pace_factor") or 1
-    usage = _optional_number(leg, "usage_proxy") or 0
-    minutes = _optional_number(leg, "projected_minutes") or 0
     total = _optional_number(leg, "team_total_proxy")
     opponent = _optional_number(leg, "opponent_total_proxy")
     league = _optional_number(leg, "league_team_total")
-    primary = minutes >= 30 and usage >= 0.8
+    primary = bool(_value(leg, "primary_star", False))
     shootout = pace > 1 and total is not None and league is not None and total > league
     bonus = 0.06 if primary and shootout else 0
     environment = 0.2 * (pace - 1)
@@ -1049,7 +1145,15 @@ def zero_overlap_rank(leg: Any) -> float:
         environment += 0.1 * (total / league - 1)
     blowout = total is not None and opponent is not None and abs(total - opponent) >= 12
     penalty = (0.03 if primary else 0.10) if blowout else 0
-    return probability + 0.1 * min(1, _cushion(leg) / max(1, line)) + environment + bonus - penalty
+    preferred_star_market = (
+        bool(_value(leg, "primary_star", False))
+        and _canonical_market(_value(leg, "market")) in PRIORITY_MARKETS
+    )
+    return (
+        probability + 0.1 * min(1, _cushion(leg) / max(1, line))
+        + environment + bonus + (0.08 if preferred_star_market else 0)
+        - penalty
+    )
 
 
 def _unavailable_for_core(leg: Any) -> bool:
@@ -1086,10 +1190,13 @@ def solid_core_eligible(leg: Any) -> bool:
     if mpg is None:
         mpg = _optional_number(leg, "projected_minutes")
     hit_rate = _optional_number(leg, "l10_hit_rate")
+    probability = _optional_number(leg, "probability_over")
     rest = _optional_number(leg, "days_rest")
     return (
         zero_overlap_eligible(leg)
         and _canonical_market(_value(leg, "market")) in CORE_MARKETS
+        and bool(_value(leg, "primary_star", False))
+        and probability is not None and probability >= CORE_MIN_HIT_ESTIMATE
         and not _unavailable_for_core(leg)
         and mpg is not None and mpg >= CORE_MIN_MPG
         and hit_rate is not None and CORE_MIN_L10_HIT_RATE <= hit_rate <= 1
@@ -1097,50 +1204,76 @@ def solid_core_eligible(leg: Any) -> bool:
     )
 
 
-def lotto_eligible(leg: Any) -> bool:
-    """Ticket 2 pool: threes, back-to-back players, and streaky 65%-79% scorers."""
-    if not zero_overlap_eligible(leg) or _key(_value(leg, "injury_status") or "available") in {"out", "doubtful"}:
-        return False
-    market = _canonical_market(_value(leg, "market"))
-    line = _optional_number(leg, "line")
-    hit = _optional_number(leg, "l10_hit_rate")
-    if hit is None:
-        hit = _optional_number(leg, "probability_over")
-    if market == "threes":
-        return line is not None and line >= LOTTO_MIN_THREES_LINE
-    streaky = hit is not None and LOTTO_MIN_HIT_ESTIMATE <= hit < CORE_MIN_L10_HIT_RATE
-    return _back_to_back(leg) or streaky
+def _player_keys(leg: Any) -> frozenset[str]:
+    keys = set()
+    name = _normalized_name(_value(leg, "player"))
+    player_id = _value(leg, "player_id")
+    if name:
+        keys.add(f"name:{name}")
+    if player_id is not None and str(player_id).strip():
+        keys.add(f"id:{str(player_id).strip().casefold()}")
+    return frozenset(keys)
+
+
+def _combined_american_odds(legs: Sequence[Any]) -> float | None:
+    decimal_odds: list[float] = []
+    for leg in legs:
+        odds = _optional_number(leg, "odds")
+        if odds is None or odds == 0:
+            return None
+        decimal_odds.append(1 + 100 / abs(odds) if odds < 0 else 1 + odds / 100)
+    combined_decimal = prod(decimal_odds)
+    if combined_decimal >= 2:
+        return 100 * (combined_decimal - 1)
+    return -100 / (combined_decimal - 1)
 
 
 def build_zero_overlap_tickets(legs: Sequence[Any]) -> tuple[ParlayTicket, ...]:
-    """Build the Solid Core then the Lotto, never reusing a player across tickets."""
-    output: list[ParlayTicket] = []
-    used: set[str] = set()
-    gates = {SOLID_CORE_NAME: (solid_core_eligible, CORE_MAX_PLAYERS_PER_TEAM), LOTTO_NAME: (lotto_eligible, MAX_PLAYERS_PER_TEAM)}
-    for number, (size, name, stake) in enumerate(ZERO_OVERLAP_TICKETS, 1):
-        gate, team_limit = gates[name]
-        ranked = sorted(
-            (leg for leg in legs if gate(leg)),
-            key=lambda leg: (-zero_overlap_rank(leg), -_tier_rank(leg), _player_identity(leg)),
-        )
-        selected: list[Any] = []
-        selected_players: set[str] = set()
-        teams: dict[str, int] = {}
-        for leg in ranked:
-            player, team = _player_identity(leg), _team_identity(leg)
-            if player in used or player in selected_players or teams.get(team, 0) >= team_limit:
+    """Build one 2-3-leg ring with unique players and qualifying combined odds."""
+    ranked = sorted(
+        (leg for leg in legs if solid_core_eligible(leg)),
+        key=lambda leg: (-zero_overlap_rank(leg), -_tier_rank(leg), _player_identity(leg)),
+    )
+    best: tuple[tuple[float, float, int], tuple[Any, ...], float] | None = None
+    for size in (2, 3):
+        for selected in combinations(ranked, size):
+            teams = [_team_identity(leg) for leg in selected]
+            if (
+                any(
+                    _player_keys(first) & _player_keys(second)
+                    for first, second in combinations(selected, 2)
+                )
+                or any(not team for team in teams)
+                or len(set(teams)) != len(teams)
+            ):
                 continue
-            selected.append(leg)
-            selected_players.add(player)
-            teams[team] = teams.get(team, 0) + 1
-            if len(selected) == size:
-                break
-        minimum = 3 if name == SOLID_CORE_NAME else size
-        if len(selected) < minimum:
-            continue
-        output.append(ParlayTicket(number, tuple(selected), len(selected), sum(_raw_edge(leg) for leg in selected), name, stake))
-        used.update(selected_players)
-    return tuple(output)
+            combined_odds = _combined_american_odds(selected)
+            if combined_odds is None or not 180 <= combined_odds <= 380:
+                continue
+            probabilities = [
+                _optional_number(leg, "probability_over") or 0 for leg in selected
+            ]
+            score = (
+                prod(probabilities),
+                sum(zero_overlap_rank(leg) for leg in selected),
+                size,
+            )
+            if best is None or score > best[0]:
+                best = (score, selected, combined_odds)
+    if best is None:
+        return ()
+    _, selected, combined_odds = best
+    return (
+        ParlayTicket(
+            1,
+            selected,
+            len(selected),
+            sum(_raw_edge(leg) for leg in selected),
+            SOLID_CORE_NAME,
+            5.00,
+            combined_odds,
+        ),
+    )
 
 
 def build_parlay_tickets(
@@ -1163,7 +1296,10 @@ def build_parlay_tickets(
 
     best_by_player: dict[str, tuple[int, Any]] = {}
     for index, leg in enumerate(legs):
-        if not _eligible_leg(leg):
+        if (
+            not _eligible_leg(leg)
+            or _canonical_market(_value(leg, "market")) == "points"
+        ):
             continue
         identity = _player_identity(leg)
         current = best_by_player.get(identity)
@@ -1195,14 +1331,22 @@ def build_parlay_tickets(
 
         def fit_team_limit(candidates: Sequence[Any]) -> list[Any]:
             selected: list[Any] = []
+            selected_player_keys: set[str] = set()
             counts: dict[str, int] = {}
             for candidate in candidates:
                 team = _team_identity(candidate)
-                if not team:
+                player_keys = _player_keys(candidate)
+                if (
+                    not team
+                    or not player_keys
+                    or player_keys & used_players
+                    or player_keys & selected_player_keys
+                ):
                     continue
                 if counts.get(team, 0) >= max_players_per_team:
                     continue
                 selected.append(candidate)
+                selected_player_keys.update(player_keys)
                 counts[team] = counts.get(team, 0) + 1
                 if len(selected) >= size_limit:
                     break
@@ -1221,7 +1365,7 @@ def build_parlay_tickets(
                 combined_raw_unit_edge=sum(_raw_edge(leg) for leg in selected),
             )
         )
-        used_players.update(_player_identity(leg) for leg in selected)
+        used_players.update(key for leg in selected for key in _player_keys(leg))
     return tuple(output)
 
 
