@@ -185,6 +185,8 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
     for player in (data.get("player_history") or {}).values():
         if not isinstance(player, Mapping):
             continue
+        if player.get("season_history_complete") is False:
+            continue
         rows = player.get("season_history") or []
         if player.get("player") and player.get("team_id") and rows:
             by_name[_name(player["player"])].append((dict(player), rows))
@@ -193,7 +195,7 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
     for offer in data.get("odds_offers", []):
         game_id = str(offer.get("game_id") or "")
         market = MARKETS.get(str(offer.get("market") or ""))
-        if game_id not in games or market is None or offer.get("locked"):
+        if game_id not in games or market is None or market == "player_points" or offer.get("locked"):
             continue
         if str(offer.get("side") or "").casefold() != "over":
             continue
@@ -228,6 +230,9 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
         context = context.get(str(player["team_id"]), {}) if isinstance(context, Mapping) else {}
         if not isinstance(context, Mapping):
             continue
+        point_spread = context.get("point_spread")
+        if point_spread is None:
+            point_spread = game.get("point_spread", game.get("spread"))
         category = market.removeprefix("player_")
         allowances = context.get("defensive_allowance")
         league_allowances = context.get("league_defensive_allowance")
@@ -261,11 +266,12 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
             "team_id": player["team_id"],
             "injury_statuses": data.get("injury_statuses"),
             "league_pace": data.get("league_pace"),
+            "point_spread": point_spread,
             "defensive_allowance": allowances.get(category),
             "league_defensive_allowance": league_allowances.get(category),
             "defensive_allowance_available": availability,
         }
-        best = None
+        best_by_price_type = {}
         for offer in offers:
             try:
                 projection = nba_projection.project_player_prop(
@@ -273,6 +279,7 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
                 )
             except (ValueError, TypeError, KeyError):
                 continue
+            best = best_by_price_type.get(projection.parlay_only)
             if nba_projection.zero_overlap_eligible(projection) and (
                 best is None
                 or (
@@ -283,22 +290,21 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
                     nba_projection.zero_overlap_rank(best),
                 )
             ):
-                best = projection
-        if best is None:
-            continue
-        item = asdict(best)
-        item.update(
-            game_date=game.get("game_date"),
-            game_time=game.get("game_time"),
-            status=game.get("status"),
-            opponent=player.get("opponent"),
-            home_team=game.get("home_team"),
-            away_team=game.get("away_team"),
-            edge=best.cushion,
-        )
-        opponent = next((team for team in teams if str(team.get("team_id")) != str(player["team_id"])), {})
-        item["opponent"] = opponent.get("abbreviation") or opponent.get("name")
-        predictions.append(item)
+                best_by_price_type[projection.parlay_only] = projection
+        for best in best_by_price_type.values():
+            item = asdict(best)
+            item.update(
+                game_date=game.get("game_date"),
+                game_time=game.get("game_time"),
+                status=game.get("status"),
+                opponent=player.get("opponent"),
+                home_team=game.get("home_team"),
+                away_team=game.get("away_team"),
+                edge=best.cushion,
+            )
+            opponent = next((team for team in teams if str(team.get("team_id")) != str(player["team_id"])), {})
+            item["opponent"] = opponent.get("abbreviation") or opponent.get("name")
+            predictions.append(item)
     return sorted(predictions, key=nba_projection.zero_overlap_rank, reverse=True)
 
 
@@ -315,6 +321,17 @@ def _publish(
     }
     predictions = [row for row in predictions if str(row.get("game_id")) in live_games]
     tickets = nba_projection.build_zero_overlap_tickets(predictions)
+    log_predictions = [row for row in predictions if not row.get("parlay_only")]
+    logged_keys = {
+        (str(row.get("game_id")), _name(row.get("player")), row.get("market"))
+        for row in log_predictions
+    }
+    for ticket in tickets:
+        for leg in ticket.legs:
+            key = (str(leg.get("game_id")), _name(leg.get("player")), leg.get("market"))
+            if leg.get("parlay_only") and key not in logged_keys:
+                log_predictions.append(leg)
+                logged_keys.add(key)
     audit = _safe_audit(data.get("api_audit"), secret)
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -325,7 +342,7 @@ def _publish(
             with LOG_PATH.open("rb") as source, log_stage.open("xb") as target:
                 target.write(source.read())
         history = nba_reporting.upsert_predictions(
-            predictions, path=log_stage, boxscores=boxscores, games=games,
+            log_predictions, path=log_stage, boxscores=boxscores, games=games,
             completed_game_ids=completed, now=now,
         )
         report = nba_reporting.generate_markdown_report(

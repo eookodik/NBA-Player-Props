@@ -33,6 +33,14 @@ class ReportingTests(unittest.TestCase):
             "odds": -120,
             "tier": "TOP PRIORITY",
             "status": "STATUS_SCHEDULED",
+            "eligible": True,
+            "primary_star": True,
+            "season_minutes": 34,
+            "projected_minutes": 34,
+            "probability_over": 0.70,
+            "line_edge": 2,
+            "l10_hit_rate": 0.90,
+            "days_rest": 1,
             **extra,
         }
 
@@ -42,7 +50,7 @@ class ReportingTests(unittest.TestCase):
         original = self._prediction(
             "game-1",
             "Player One",
-            "points",
+            "rebounds",
             line=19.5,
             game_time="2027-01-01T19:00:00-05:00",
         )
@@ -124,7 +132,7 @@ class ReportingTests(unittest.TestCase):
             self._prediction(
                 "early",
                 "First",
-                "points",
+                "rebounds",
                 line=10.5,
                 game_time="2026-12-20T19:00:00-05:00",
                 tier="STRONG LEAN",
@@ -178,27 +186,37 @@ class ReportingTests(unittest.TestCase):
     def test_named_tickets_reject_wrong_sizes_and_preserve_individual_ranking(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
         props = [
-            self._prediction("late", "Best", "points", line=20.5, game_time="2026-12-20T20:00:00-05:00", tier="TOP PRIORITY"),
-            self._prediction("early", "Next", "points", line=20.5, game_time="2026-12-20T19:00:00-05:00", tier="TOP PRIORITY"),
+            self._prediction("late", "Best", "rebounds", line=8.5, game_time="2026-12-20T20:00:00-05:00", tier="TOP PRIORITY"),
+            self._prediction("early", "Next", "assists", line=5.5, game_time="2026-12-20T19:00:00-05:00", tier="TOP PRIORITY"),
         ]
+        parlay_only = self._prediction(
+            "alternate", "Parlay Only", "assists", line=5.5,
+            game_time="2026-12-20T21:00:00-05:00", odds=-265,
+            parlay_only=True, point_spread=-4, probability_over=0.7,
+        )
         report = generate_markdown_report(
-            props, generated_at=generated,
+            [*props, parlay_only], generated_at=generated,
             parlays=[{"name": "4-Leg Solid Core", "legs": props}],
         )
         tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
-        self.assertEqual(tickets.count("Unavailable:"), 2)
+        self.assertEqual(tickets.count("Unavailable:"), 1)
         self.assertNotIn("| Best (AAA) |", tickets)
         self.assertLess(individual.index("| Best (AAA) |"), individual.index("| Next (AAA) |"))
+        self.assertNotIn("| Parlay Only (AAA) |", individual)
         self.assertIn("| Hit Estimate |", report)
 
     def test_matchups_and_chronological_ticket_order(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
         props = [
             self._prediction(
-                f"game-{index}", f"Player {index}", "points", line=20.5,
+                f"game-{index}", f"Player {index}", "pra", line=20.5,
                 game_time=f"2026-12-20T{hour:02}:00:00-05:00",
                 team=team, home_team={"abbreviation": "GS"},
                 away_team={"abbreviation": "SA"}, probability_over=0.8,
+                odds=-115, projected_minutes=34, season_minutes=34,
+                points_floor=20, rebounds_floor=5, assists_floor=4,
+                line_edge=5, l10_hit_rate=0.9, days_rest=1,
+                primary_star=True,
             )
             for index, (hour, team) in enumerate(
                 [(20, "GS"), (15, "SA"), (19, "GS"), (18, "SA")]
@@ -206,21 +224,20 @@ class ReportingTests(unittest.TestCase):
         ]
         report = generate_markdown_report(
             props, generated_at=generated,
-            parlays=[{"legs": props}],
+            parlays=build_zero_overlap_tickets(props),
         )
         tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
         self.assertIn("| Tip-Off ET | Matchup | Player | Prop |", report)
-        self.assertIn("| SAS @ GSW | Player 0 (GSW) |", tickets)
         self.assertIn("| SAS @ GSW | Player 1 (SAS) |", individual)
-        self.assertEqual(
-            sorted(range(4), key=lambda i: tickets.index(f"Player {i}")),
-            [1, 3, 2, 0],
-        )
+        self.assertIn("Combined odds: +250", tickets)
+        ring = tickets.split("### Core Parlay Ring")[1]
+        self.assertIn("Player 0", ring)
+        self.assertIn("Player 1", ring)
         self.assertLess(individual.index("Player 0"), individual.index("Player 1"))
 
     def test_missing_matchup_is_not_inferred(self):
         row = self._prediction(
-            "game", "Player", "points", line=10.5,
+            "game", "Player", "rebounds", line=5.5,
             game_time="2026-12-20T19:00:00-05:00",
         )
         report = generate_markdown_report(
@@ -228,62 +245,53 @@ class ReportingTests(unittest.TestCase):
         )
         self.assertIn("| — | Player (AAA) |", report)
 
-    def test_dedicated_tickets_render_with_missing_optional_metadata(self):
+    def test_core_ring_renders_two_or_three_qualified_unique_players(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
         common = {
             "tier": "TOP PRIORITY", "eligible": True, "side": "over",
             "line_edge": 5, "probability_over": 0.7, "projected_minutes": 34,
             "season_minutes": 34, "points_floor": 20, "rebounds_floor": 5,
-            "assists_floor": 4,
+            "assists_floor": 4, "odds": -185, "primary_star": True,
         }
         core = [
             self._prediction(
-                f"core-{i}", f"Core {i}", "points", line=20.5,
+                f"core-{i}", f"Core {i}", "pra", line=20.5,
                 game_time="2026-12-20T19:00:00-05:00",
                 **{**common, "team": f"C{i}", "l10_hit_rate": 0.9, "days_rest": 1},
             )
             for i in range(4)
         ]
-        lotto = [
-            self._prediction(
-                f"lotto-{i}", f"Lotto {i}", "threes", line=2.5,
-                game_time="2026-12-20T20:00:00-05:00",
-                **{**common, "team": f"L{i}", "l10_hit_rate": None, "days_rest": None},
-            )
-            for i in range(6)
-        ]
         incomplete = {**core[0], "player": "Incomplete", "team": "CI", "l10_hit_rate": None}
-        tickets = build_zero_overlap_tickets([incomplete, *core, *lotto])
+        tickets = build_zero_overlap_tickets([incomplete, *core])
         report = generate_markdown_report(
-            [incomplete, *core, *lotto], parlays=tickets, generated_at=generated,
+            [incomplete, *core], parlays=tickets, generated_at=generated,
         )
-        core_section = report.split("### Ticket — 4-Leg Solid Core")[1].split("### Ticket — 6-Leg Lotto")[0]
-        lotto_section = report.split("### Ticket — 6-Leg Lotto")[1].split("## Top Individual")[0]
-        self.assertNotIn("Unavailable:", core_section + lotto_section)
+        core_section = report.split("### Core Parlay Ring")[1].split("## Top Individual")[0]
+        self.assertNotIn("Unavailable:", core_section)
         self.assertNotIn("Incomplete", core_section)
-        for i in range(4):
-            self.assertIn(f"| Core {i} (C{i}) |", core_section)
-        for i in range(6):
-            self.assertIn(f"| Lotto {i} (L{i}) |", lotto_section)
+        self.assertIn("Combined odds: +266", core_section)
+        self.assertEqual(core_section.count("| Core "), 3)
 
-    def test_three_leg_core_is_rendered_and_identified_by_actual_size(self):
+    def test_ring_caps_at_three_legs_and_reports_actual_combined_odds(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
         common = {
             "tier": "TOP PRIORITY", "eligible": True, "side": "over",
             "line_edge": 5, "probability_over": 0.7, "projected_minutes": 34,
             "season_minutes": 34, "points_floor": 20, "rebounds_floor": 5,
             "assists_floor": 4, "l10_hit_rate": 0.9, "days_rest": 1,
+            "odds": -185, "primary_star": True,
         }
         core = [
             self._prediction(
-                f"core-{i}", f"Core {i}", "points", line=20.5,
+                f"core-{i}", f"Core {i}", "pra", line=20.5,
                 game_time="2026-12-20T19:00:00-05:00", **{**common, "team": f"C{i}"},
             )
             for i in range(3)
         ]
         report = generate_markdown_report(core, parlays=build_zero_overlap_tickets(core), generated_at=generated)
-        section = report.split("### Ticket — 3-Leg Solid Core ($5.00)")[1].split("### Ticket — 6-Leg Lotto")[0]
+        section = report.split("### Core Parlay Ring")[1].split("## Top Individual")[0]
         self.assertNotIn("Unavailable:", section)
+        self.assertIn("Combined odds: +266", section)
         for i in range(3):
             self.assertIn(f"| Core {i} (C{i}) |", section)
 

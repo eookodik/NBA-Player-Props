@@ -27,23 +27,23 @@ def slate_fixture():
     }
     rows = [
         {
-            "game_id": str(index), "game_date": (day - timedelta(days=11-index)).isoformat(),
+            "game_id": str(index), "game_date": (day - timedelta(days=16-index)).isoformat(),
             "game_status": "final", "player_id": "7", "player": "Test Player",
             "team_id": "1", "team": "AAA", "minutes": 32,
-            "stats": {"points": 30, "rebounds": 12},
+            "stats": {"points": 30, "rebounds": 12, "assists": 8},
         }
-        for index in range(10)
+        for index in range(15)
     ]
     offer = {
-        "game_id": "game1", "player": "Test Player", "market": "player_points",
-        "line": 20.5, "odds": -110, "side": "over", "bookmaker": "fanduel",
+        "game_id": "game1", "player": "Test Player", "market": "player_points_rebounds_assists",
+        "line": 30.5, "odds": -135, "side": "over", "bookmaker": "fanduel",
         "commence_time": tip.isoformat(),
     }
     context = {
         "team_pace": 100, "opponent_pace": 100, "pace_available": True, "is_home": True,
-        "defensive_allowance": {"points": 110, "rebounds": None},
-        "league_defensive_allowance": {"points": 110, "rebounds": 45},
-        "defensive_allowance_available": {"points": True, "rebounds": False},
+        "defensive_allowance": {"points": 110, "rebounds": 45, "assists": 25, "pra": 180},
+        "league_defensive_allowance": {"points": 110, "rebounds": 45, "assists": 25, "pra": 180},
+        "defensive_allowance_available": {"points": True, "rebounds": True, "assists": True, "pra": True},
     }
     data = {
         "target_date": day.isoformat(), "schedule": {"events": [{}]}, "games": [game],
@@ -52,6 +52,7 @@ def slate_fixture():
         "player_history": {"7": {
             "player_id": "7", "player": "Test Player", "team_id": "1", "team": "AAA",
             "season_history": rows,
+            "season_history_complete": True,
         }},
         "injuries": {"injuries": []}, "injury_statuses": [], "team_stats": {"1": {}},
         "matchup_context": {"game1": {"1": context}}, "league_pace": 100,
@@ -94,7 +95,10 @@ class PropsIntegrationTests(unittest.TestCase):
             **data["odds_offers"][0], "market": "player_rebounds", "line": 5.5,
         })
         picks = nba_props._project(data, now)
-        self.assertEqual([(pick["market"], pick["line"]) for pick in picks], [("points", 20.5)])
+        self.assertEqual(
+            [(pick["market"], pick["line"]) for pick in picks],
+            [("rebounds", 5.5), ("pra", 30.5)],
+        )
         self.assertEqual(picks[0]["home_team"]["abbreviation"], "AAA")
         self.assertEqual(picks[0]["away_team"]["abbreviation"], "BBB")
         data["injuries"] = None
@@ -132,9 +136,9 @@ class PropsIntegrationTests(unittest.TestCase):
         data["injury_statuses"] = [{"player_id": "7", "status": "Active"}]
         data["matchup_context"]["game1"]["1"]["is_home"] = False
         offer = data["odds_offers"][0]
-        data["odds_offers"] = [{**offer, "line": 15.5}, {**offer, "line": 16.5}]
+        data["odds_offers"] = [{**offer, "line": 30.5}, {**offer, "line": 31.5}]
         pick = nba_props._project(data, now)[0]
-        self.assertEqual(pick["line"], 15.5)
+        self.assertEqual(pick["line"], 30.5)
         self.assertTrue(nba_props.nba_projection.solid_core_eligible(pick))
 
     def test_empty_odds_still_grades_logged_game(self):
@@ -231,6 +235,15 @@ class PropsIntegrationTests(unittest.TestCase):
         now, _, data = slate_fixture()
         original = data["player_history"]["7"]
         original["team"] = None
+        for row in original["season_history"]:
+            row["stats"]["assists"] = 8
+        context = data["matchup_context"]["game1"]["1"]
+        context["defensive_allowance"].update(rebounds=45, assists=25, pra=180)
+        context["league_defensive_allowance"].update(rebounds=45, assists=25, pra=180)
+        context["defensive_allowance_available"].update(rebounds=True, assists=True, pra=True)
+        data["odds_offers"][0].update(
+            market="player_points_rebounds_assists", line=30.5,
+        )
         for index in range(14):
             player_id, name, team_id = str(index + 8), f"Player {index}", str(index + 3)
             player = {
@@ -256,14 +269,14 @@ class PropsIntegrationTests(unittest.TestCase):
         }
         picks = nba_props._project(data, now)
         tickets = nba_props.nba_projection.build_zero_overlap_tickets(picks)
-        self.assertEqual([ticket.size for ticket in tickets], [4])
+        self.assertEqual([ticket.size for ticket in tickets], [2])
         self.assertEqual(tickets[0].stake, 5.00)
         report = nba_props.nba_reporting.generate_markdown_report(
             picks, parlays=tickets, generated_at=now
         )
         self.assertIn("Player 13", report)
-        self.assertIn("4-Leg Solid Core ($5.00)", report)
-        self.assertIn("6-Leg Lotto ($2.00 Optional)", report)
+        self.assertIn("Core Parlay Ring ($5.00)", report)
+        self.assertNotIn("6-Leg Lotto", report)
         self.assertIn("| Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |", report)
 
     def test_boxscore_rows_do_not_duplicate_season_history(self):
@@ -274,8 +287,8 @@ class PropsIntegrationTests(unittest.TestCase):
         ]
         picks = nba_props._project(data, now)
         self.assertEqual(len(picks), 1)
-        self.assertEqual(picks[0]["sample_size"], 10)
-        self.assertEqual(picks[0]["season_average"], 30)
+        self.assertEqual(picks[0]["sample_size"], 15)
+        self.assertEqual(picks[0]["season_average"], 50)
         self.assertEqual(picks[0]["season_minutes"], 32)
 
     def test_pra_flows_from_offer_through_complete_matchup_context(self):

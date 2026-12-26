@@ -22,6 +22,7 @@ import os
 import sqlite3
 import time
 import contextvars
+import unicodedata
 from pathlib import Path
 import urllib.error
 import urllib.parse
@@ -36,12 +37,10 @@ ODDS_API_BASE_URL = "https://api.the-odds-api.com/v4"
 ODDS_SPORT = "basketball_nba"
 NEW_YORK = ZoneInfo("America/New_York")
 DEFAULT_PROP_MARKETS = (
-    "player_points",
     "player_rebounds",
     "player_assists",
     "player_threes",
     "player_points_rebounds_assists",
-    "player_points_alternate",
     "player_rebounds_alternate",
     "player_assists_alternate",
     "player_threes_alternate",
@@ -115,6 +114,11 @@ def _team_record(team: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "abbreviation": team.get("abbreviation") or team.get("shortDisplayName"),
         "name": team.get("displayName") or team.get("name"),
     }
+
+
+def _player_name_key(value: Any) -> str:
+    normalized = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    return "".join(char for char in normalized if char.isalnum())
 
 
 def _normalize_games(
@@ -926,7 +930,7 @@ def _normalize_gamelog(
                     for key, raw in items:
                         stats.update(_stat_entries(key, raw))
                     stats = _canonicalize_stats(stats)
-                    if not stats or stats.get("minutes") == 0:
+                    if not stats or not stats.get("minutes"):
                         return
                     game_id = str(game_id_value)
                     records[game_id] = {
@@ -1471,8 +1475,49 @@ def acquire_nba_data(
         if row.get("game_id") in recent_ids and row["game_date"] < day.isoformat()
     ]
     player_history = _player_history(player_logs)
+    offered_names = {
+        _player_name_key(offer.get("player"))
+        for offer in odds_offers
+    }
+    known_names = {
+        _player_name_key(player.get("player"))
+        for player in player_history.values()
+    }
+    if offered_names - known_names:
+        for team_id in sorted(selected_team_ids):
+            roster = fetch_team_roster(team_id, season_year, timeout=timeout, fetcher=fetcher)
+            if roster is None:
+                roster_errors.append(f"roster:{team_id}:unavailable")
+                continue
+            for player in _roster_players(roster, team_id):
+                name = _player_name_key(player.get("player"))
+                if name in offered_names and name not in known_names:
+                    player_history[player["player_id"]] = player
+                    known_names.add(name)
+    for player_id, player in player_history.items():
+        player["season_history_complete"] = False
+        name = _player_name_key(player.get("player"))
+        if name not in offered_names:
+            continue
+        payload = fetch_player_gamelog(player_id, season_year, timeout=timeout, fetcher=fetcher)
+        if payload is None:
+            player_history_errors[player_id] = "gamelog:unavailable"
+            errors.append(f"player_gamelog:{player_id}:unavailable")
+            continue
+        season_rows = [
+            row for row in _normalize_gamelog(payload, player, season_year)
+            if row["game_date"] < day.isoformat()
+        ]
+        if not season_rows:
+            player_history_errors[player_id] = "gamelog:empty"
+            errors.append(f"player_gamelog:{player_id}:empty")
+            continue
+        full_history = _player_history(season_rows).get(player_id)
+        if full_history:
+            player.update(full_history)
+            player["season_history_complete"] = True
     player_history_status = (
-        "partial" if historical_failures and player_history
+        "partial" if (historical_failures or player_history_errors) and player_history
         else "success" if player_history else "unavailable"
     )
 
