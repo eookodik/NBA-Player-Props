@@ -264,12 +264,44 @@ class ProjectionTests(unittest.TestCase):
         )
         beyond_lower_bound = project_player_prop(
             _player(), "pra", rows, _target(), line=20.5,
-            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-186)],
+            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-196)],
+        )
+        pra_boundary = project_player_prop(
+            _player(), "pra", rows, _target(), line=20.5,
+            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-195)],
+        )
+        rebounds_below_boundary = project_player_prop(
+            _player(), "rebounds", [
+                {**row, "stats": {**row["stats"], "rebounds": 7}} for row in rows
+            ], _target(), line=4.5,
+            odds_offers=[_offer(4.5, market="player_rebounds", odds=-195)],
         )
         self.assertTrue(accepted.eligible)
         self.assertTrue(lower_bound.eligible)
         self.assertFalse(rejected.eligible)
-        self.assertFalse(beyond_lower_bound.eligible)
+        self.assertTrue(beyond_lower_bound.eligible)
+        self.assertTrue(beyond_lower_bound.parlay_only)
+        self.assertTrue(pra_boundary.eligible)
+        self.assertTrue(zero_overlap_eligible(pra_boundary))
+        self.assertFalse(pra_boundary.parlay_only)
+        self.assertTrue(rebounds_below_boundary.eligible)
+
+    def test_all_enabled_market_keys_accept_minus_195_straights(self):
+        rows = _history([24] * 15)
+        for row in rows:
+            row["stats"].update(rebounds=7, assists=6, threes=4)
+        for market, line in (
+            ("player_points_rebounds_assists", 20.5), ("player_assists", 3.5),
+            ("player_rebounds", 4.5), ("player_threes", 2.5),
+        ):
+            with self.subTest(market=market):
+                projection = project_player_prop(
+                    _player(), market, rows, _target(), line=line,
+                    odds_offers=[_offer(line, market=market, odds=-195)],
+                )
+                self.assertTrue(projection.eligible)
+                self.assertTrue(zero_overlap_eligible(projection))
+                self.assertFalse(projection.parlay_only)
 
     def test_parlay_only_alternate_price_needs_hit_rate_and_non_blowout_spread(self):
         rows = _history([30] * 15)
@@ -606,6 +638,18 @@ class DedicatedParlayTests(unittest.TestCase):
             [2],
         )
 
+    def test_expanded_core_odds_window(self):
+        for odds, expected in ((-160, True), (-170, False)):
+            with self.subTest(odds=odds):
+                tickets = build_zero_overlap_tickets([self.core(i, odds=odds) for i in range(2)])
+                self.assertEqual(bool(tickets), expected)
+        for odds, expected in ((-137, True), (-136, False)):
+            with self.subTest(odds=odds):
+                tickets = build_zero_overlap_tickets([
+                    self.core(i, odds=odds, probability_over=1) for i in range(3)
+                ])
+                self.assertEqual(bool(tickets and tickets[0].size == 3), expected)
+
     def test_back_to_back_heavy_alpha_projection_is_adjusted_before_offer_selection(self):
         rows = _history([23, 24, 25, 26, 27, 23, 24, 25, 26, 27], minutes=32)
         target = _target(game_date="2026-01-11")
@@ -645,11 +689,21 @@ class DedicatedParlayTests(unittest.TestCase):
         legs = [self.core(i, team="same") for i in range(4)]
         self.assertEqual(build_zero_overlap_tickets(legs), ())
 
-    def test_ring_does_not_fall_back_to_threes_or_points(self):
+    def test_ring_requires_quality_threes_and_blocks_points(self):
         threes = [self.threes_leg(i) for i in range(3)]
         points = [self.core(i, market="points") for i in range(3)]
         self.assertEqual(build_zero_overlap_tickets(threes), ())
         self.assertEqual(build_zero_overlap_tickets(points), ())
+        qualified_threes = [
+            self.core(
+                i, market="threes", line=2.5, primary_star=False,
+                season_three_pa_per_game=5.5, season_three_pct=34,
+            )
+            for i in range(2)
+        ]
+        self.assertEqual(len(build_zero_overlap_tickets(qualified_threes)), 1)
+        qualified_threes[0]["season_three_pa_per_game"] = 5.49
+        self.assertEqual(build_zero_overlap_tickets(qualified_threes), ())
 
     def test_questionable_top_priority_is_capped(self):
         rows = _history([24] * 10)

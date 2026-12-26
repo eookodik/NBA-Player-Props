@@ -42,20 +42,23 @@ audited and unsupported picks are omitted without failing the run. If a
 logged game's summary is unavailable, grading is deferred. Invalid persisted
 inputs, missing configuration, and publication failures still fail explicitly.
 
-Only FanDuel overs are considered. Straight-bet prices must fall between -115
-and -185, inclusive. Alternate legs below -185 and down to -265 are parlay-only:
+Only FanDuel overs are considered. PRA (`player_points_rebounds_assists`),
+Assists (`player_assists`), Rebounds (`player_rebounds`), and Made Threes
+(`player_threes`) are explicitly enabled. Straight-bet prices must fall between
+-115 and -195, inclusive. Legs below -195 and down to -265 are parlay-only:
 they require at least a 68% model hit probability; any available point spread
 must have an absolute value below 11.5. An unknown spread does not
 block an otherwise qualifying alternate; it does not establish that a game is
 competitive. Always check the line and odds before placing a bet.
 
-Alt PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games
+PRA, Alt PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games
 played, and 22.0 season PRA per game, calculated from available season box
 scores. Prior-season count and usage percentage are not required. Pure Points
 props are excluded from both individual plays and parlay legs.
 
-Made Threes props require at least 5.5 season 3PA/game and 34% season 3P%,
-calculated from season makes and attempts. Only Over 2.5 (3+) is eligible;
+Made Threes props require at least 5.5 season 3PA/game and 34% season
+3P%, calculated from season makes and attempts.
+Only Over 2.5 (3+) is eligible;
 other lines, including Over 3.5 and 4.5, are blocked. A lower line is selected
 only when an actual Over 2.5 offer exists; the pipeline never invents its odds.
 Rookie status, career-season count, and a 15-game rolling shooting sample
@@ -84,12 +87,14 @@ played 38+ minutes yesterday, their projection is reduced by 5% before
 offer selection and qualification. An absent injury listing is not a
 confirmation of active status.
 
-Create one **2-to-3-leg Core Parlay Ring** with combined odds from +180 to
-+380. Eligible legs are Rebounds, Assists, or PRA, with at least 68% model
+Create one **2-to-3-leg Core Parlay Ring ($5.00)** with combined odds from +160 to
++420. All qualifying TOP PRIORITY and STRONG LEAN players in Rebounds, Assists,
+PRA, or Made Threes Over 2.5 are considered, with at least 68% model
 hit probability, positive projection edge, and at least
 8 of the last 10 games over the line (80% L10 hit rate). Require at least 1
 day of rest unless the back-to-back alpha exception applies, and keep at most
-one player per team. Pure Points and Made Threes are not ring legs.
+one player per team. Pure Points are never ring legs. Made Threes retain
+the strict season shooting thresholds and exact Over 2.5 line restriction.
 If any of the last ten games lacks the relevant statistic, or rest is
 unknown, the player does not qualify for the Solid Core.
 
@@ -108,7 +113,7 @@ total, and season role. The role boost applies to Alt PRA, Assists, and
 Rebounds when the 28 MPG, 15 games, and 22 PRA thresholds are met; no usage
 percentage or experience is inferred from that role.
 The full individual table retains straight-bet qualifying markets, ordered by
-ranking; parlay-only alternates are shown only as ring legs. Hit Estimate is an
+ranking; parlay-only legs are shown only as ring legs. Hit Estimate is an
 uncalibrated normal-model probability, not a guarantee.
 
 The log preserves a selection once its game starts and grades completed games
@@ -117,3 +122,9 @@ API credit headers when supplied by The Odds API. Odds, schedules, injuries,
 and results can change; consult the sportsbook and official sources. The next
 active-slate report is the live verification point. Season logs and live odds
 can be unavailable or delayed.
+
+The Live Odds & API Credit Audit includes selection exclusions by player and
+market, including unavailable season history, missing PRA matchup components,
+price/cushion/model gates, and ring-only hit-rate, injury, or rest gates.
+Stars are not exempt from quality cutoffs; their exclusions are visible rather
+than silently removed. Players without any offered market cannot be evaluated.
