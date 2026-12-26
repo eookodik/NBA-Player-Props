@@ -187,7 +187,9 @@ class PropsIntegrationTests(unittest.TestCase):
         data["errors"].append("injuries:unavailable")
         result, _ = self.run_pipeline(day, data)
         self.assertEqual(result, 0)
-        self.assertNotIn("Test Player", self.report.read_text(encoding="utf-8"))
+        report = self.report.read_text(encoding="utf-8")
+        self.assertNotIn("Test Player", report.split("## Live Odds & API Credit Audit")[0])
+        self.assertIn("INJURY_FEED_UNAVAILABLE", report)
 
     def test_empty_slate_and_failed_odds_are_nonfatal(self):
         _, day, data = slate_fixture()
@@ -308,6 +310,66 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertAlmostEqual(picks[0]["projected_value"], 51)
         context["defensive_allowance_available"]["assists"] = False
         self.assertEqual(nba_props._project(data, now), [])
+
+    def test_starter_pra_price_flows_to_individual_and_core_ring(self):
+        now, _, data = slate_fixture()
+        player = data["player_history"]["7"]
+        for row in player["season_history"]:
+            row["minutes"] = 28
+            row["stats"] = {"points": 13, "rebounds": 7, "assists": 5}
+        data["odds_offers"][0].update(line=20.5, odds=-195)
+
+        other = {
+            **player, "player_id": "8", "player": "Other Starter", "team_id": "3",
+        }
+        data["player_history"]["8"] = other
+        data["games"].append({
+            **data["games"][0], "game_id": "game2",
+            "home_team": {"team_id": "3", "abbreviation": "CCC"},
+        })
+        data["matchup_context"]["game2"] = {"3": data["matchup_context"]["game1"]["1"]}
+        data["odds_offers"].append({
+            **data["odds_offers"][0], "game_id": "game2", "player": "Other Starter",
+            "odds": -135,
+        })
+        picks = nba_props._project(data, now)
+        tickets = nba_props.nba_projection.build_zero_overlap_tickets(picks)
+        report = nba_props.nba_reporting.generate_markdown_report(
+            picks, parlays=tickets, generated_at=now,
+        )
+        ring, individual = report.split("## Top Individual NBA Player Prop Plays")
+        self.assertIn("| Test Player (AAA) |", ring)
+        self.assertIn("| Test Player (AAA) |", individual)
+        self.assertIn("| Other Starter (CCC) |", ring)
+        self.assertIn("| Other Starter (CCC) |", individual)
+
+    def test_excluded_star_has_visible_market_specific_reason(self):
+        now, _, data = slate_fixture()
+        player = data["player_history"]["7"]
+        player["player"] = "Cooper Flagg"
+        data["odds_offers"][0].update(player="Cooper Flagg", odds=-196)
+        data["odds_offers"].append({
+            **data["odds_offers"][0], "market": "player_assists", "line": 3.5, "odds": -195,
+        })
+        for row in player["season_history"]:
+            row["minutes"] = 27.99
+        audit = []
+        self.assertEqual(nba_props._project(data, now, exclusions=audit), [])
+        report = nba_props.nba_reporting.generate_markdown_report(
+            [], api_audit=audit, generated_at=now,
+        )
+        audit_section = report.split("## Live Odds & API Credit Audit")[1]
+        self.assertIn("Cooper Flagg", audit_section)
+        self.assertIn("SEASON_ROLE_NOT_QUALIFIED", audit_section)
+        self.assertIn("player_pra", audit_section)
+        self.assertIn("player_assists", audit_section)
+
+    def test_main_market_prices_down_to_minus_265_are_parlay_only(self):
+        now, _, data = slate_fixture()
+        data["odds_offers"][0]["odds"] = -265
+        picks = nba_props._project(data, now)
+        self.assertEqual(len(picks), 1)
+        self.assertTrue(picks[0]["parlay_only"])
 
     def test_provider_exception_does_not_expose_key_or_replace_report(self):
         _, day, _ = slate_fixture()

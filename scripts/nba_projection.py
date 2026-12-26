@@ -17,7 +17,7 @@ RECENT_WEIGHT = 0.40
 RECENT_GAMES = 7
 MIN_SEASON_MINUTES = 24.0
 MAIN_MAX_NEGATIVE_ODDS = -115
-MIN_STRAIGHT_ODDS = -185
+MIN_STRAIGHT_ODDS = -195
 PARLAY_ONLY_ALT_MIN_ODDS = -265
 ALT_MAX_NEGATIVE_ODDS = PARLAY_ONLY_ALT_MIN_ODDS
 PARLAY_ONLY_MIN_HIT_ESTIMATE = 0.68
@@ -39,7 +39,7 @@ STAT_THRESHOLDS: dict[str, tuple[float, float, float]] = {
 }
 SOLID_CORE_NAME = "Core Parlay Ring"
 MIN_HIT_ESTIMATE = 0.64
-CORE_MARKETS = frozenset({"rebounds", "assists", "pra"})
+CORE_MARKETS = frozenset({"rebounds", "assists", "pra", "threes"})
 PRIORITY_MARKETS = frozenset({"rebounds", "assists", "pra"})
 CORE_MIN_MPG = 28.0
 MIN_SEASON_GAMES = 15
@@ -56,6 +56,8 @@ L10_GAMES = 10
 SHOOTER_MIN_ATTEMPTS_PER_GAME = 5.5
 SHOOTER_MIN_THREE_POINT_PERCENTAGE = 34.0
 MAX_THREES_LINE = 2.5
+CORE_MIN_COMBINED_ODDS = 160
+CORE_MAX_COMBINED_ODDS = 420
 
 
 @dataclass(frozen=True)
@@ -584,7 +586,6 @@ def best_odds_offer(
             continue
         if odds == 0:
             continue
-        alternate = _offer_is_alternate(offer)
         hit_rate = _l10_hit_rate(history_rows, projection.market, line)
         projected_value = _adjust_b2b_projection(projection, hit_rate)
         cushion = projected_value - line
@@ -601,8 +602,7 @@ def best_odds_offer(
         if MIN_STRAIGHT_ODDS <= odds <= MAIN_MAX_NEGATIVE_ODDS:
             pass
         elif (
-            alternate
-            and PARLAY_ONLY_ALT_MIN_ODDS <= odds < MIN_STRAIGHT_ODDS
+            PARLAY_ONLY_ALT_MIN_ODDS <= odds < MIN_STRAIGHT_ODDS
             and probability >= PARLAY_ONLY_MIN_HIT_ESTIMATE
             and (
                 projection.point_spread is None
@@ -1094,10 +1094,6 @@ def zero_overlap_eligible(leg: Any) -> bool:
     odds = _optional_number(leg, "odds")
     market = _canonical_market(_value(leg, "market"))
     parlay_only = bool(_value(leg, "parlay_only", False))
-    best_offer = _value(leg, "best_offer")
-    alternate_offer = (
-        isinstance(best_offer, Mapping) and _offer_is_alternate(best_offer)
-    )
     spread = _optional_number(leg, "point_spread")
     return (
         _eligible_leg(leg)
@@ -1107,7 +1103,6 @@ def zero_overlap_eligible(leg: Any) -> bool:
         and (
             (
                 parlay_only
-                and alternate_offer
                 and PARLAY_ONLY_ALT_MIN_ODDS <= odds < MIN_STRAIGHT_ODDS
             )
             or (
@@ -1195,13 +1190,39 @@ def solid_core_eligible(leg: Any) -> bool:
     return (
         zero_overlap_eligible(leg)
         and _canonical_market(_value(leg, "market")) in CORE_MARKETS
-        and bool(_value(leg, "primary_star", False))
+        and (
+            (
+                (_optional_number(leg, "season_three_pa_per_game") or 0) >= SHOOTER_MIN_ATTEMPTS_PER_GAME
+                and (_optional_number(leg, "season_three_pct") or 0) >= SHOOTER_MIN_THREE_POINT_PERCENTAGE
+            )
+            if _canonical_market(_value(leg, "market")) == "threes"
+            else bool(_value(leg, "primary_star", False))
+        )
         and probability is not None and probability >= CORE_MIN_HIT_ESTIMATE
         and not _unavailable_for_core(leg)
         and mpg is not None and mpg >= CORE_MIN_MPG
         and hit_rate is not None and CORE_MIN_L10_HIT_RATE <= hit_rate <= 1
         and (rest is not None and rest >= CORE_MIN_REST_DAYS or _b2b_alpha(leg, hit_rate))
     )
+
+
+def core_exclusion_reasons(leg: Any) -> tuple[str, ...]:
+    """Explain ring-only gates without hiding an eligible individual play."""
+    reasons = []
+    if (_optional_number(leg, "probability_over") or 0) < CORE_MIN_HIT_ESTIMATE:
+        reasons.append("CORE_HIT_ESTIMATE_BELOW_68_PERCENT")
+    if (_optional_number(leg, "l10_hit_rate") or 0) < CORE_MIN_L10_HIT_RATE:
+        reasons.append("CORE_L10_HIT_RATE_BELOW_80_PERCENT_OR_UNAVAILABLE")
+    if _unavailable_for_core(leg):
+        reasons.append("CORE_INJURY_STATUS")
+    rest = _optional_number(leg, "days_rest")
+    if not (rest is not None and rest >= CORE_MIN_REST_DAYS or _b2b_alpha(
+        leg, _optional_number(leg, "l10_hit_rate")
+    )):
+        reasons.append("CORE_REST_OR_CONFIRMED_B2B_ALPHA_REQUIRED")
+    if (_optional_number(leg, "season_minutes") or 0) < CORE_MIN_MPG:
+        reasons.append("CORE_SEASON_MPG_BELOW_28")
+    return tuple(reasons or ("CORE_ROLE_OR_MARKET_GATE",))
 
 
 def _player_keys(leg: Any) -> frozenset[str]:
@@ -1248,7 +1269,7 @@ def build_zero_overlap_tickets(legs: Sequence[Any]) -> tuple[ParlayTicket, ...]:
             ):
                 continue
             combined_odds = _combined_american_odds(selected)
-            if combined_odds is None or not 180 <= combined_odds <= 380:
+            if combined_odds is None or not CORE_MIN_COMBINED_ODDS <= combined_odds <= CORE_MAX_COMBINED_ODDS:
                 continue
             probabilities = [
                 _optional_number(leg, "probability_over") or 0 for leg in selected

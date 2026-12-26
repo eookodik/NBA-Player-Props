@@ -295,6 +295,27 @@ class ReportingTests(unittest.TestCase):
         for i in range(3):
             self.assertIn(f"| Core {i} (C{i}) |", section)
 
+    def test_pra_price_and_expanded_ring_window_are_rendered(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        pra = self._prediction(
+            "pra", "Starter", "pra", line=20.5, odds=-195,
+            season_minutes=28, team="AAA", game_time="2026-12-20T19:00:00-05:00",
+        )
+        assists = self._prediction(
+            "assists", "Other", "assists", line=3.5, odds=-135,
+            season_minutes=28, team="BBB", game_time="2026-12-20T19:00:00-05:00",
+        )
+        non_pra = {**assists, "player": "Too Expensive", "odds": -196}
+        report = generate_markdown_report(
+            [pra, assists, non_pra], parlays=build_zero_overlap_tickets([pra, assists]),
+            generated_at=generated,
+        )
+        ring, individual = report.split("## Top Individual NBA Player Prop Plays")
+        self.assertIn("Combined odds: +163", ring)
+        self.assertIn("| Starter (AAA) |", ring)
+        self.assertIn("| Starter (AAA) |", individual)
+        self.assertNotIn("| Too Expensive", individual)
+
 
 if __name__ == "__main__":
     unittest.main()

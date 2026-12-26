@@ -174,8 +174,21 @@ def _safe_audit(audit: Any, secret: str) -> list[dict[str, Any]]:
     return safe
 
 
-def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
+def _project(
+    data: Mapping[str, Any], now: datetime,
+    *, exclusions: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    def excluded(player: str, market: str, reasons: Any) -> None:
+        if exclusions is not None:
+            exclusions.append({
+                "source": "selection", "player": player, "market": market,
+                "reasons": ", ".join(reasons), "timestamp": now.isoformat(),
+            })
+
     if data.get("injuries") is None:
+        for offer in data.get("odds_offers", []):
+            excluded(str(offer.get("player") or ""), str(offer.get("market") or ""),
+                     ("INJURY_FEED_UNAVAILABLE",))
         return []
     games = {
         str(game["game_id"]): game for game in data.get("games", [])
@@ -216,6 +229,8 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
             if str(player.get("team_id")) in team_ids
         ]
         if len(matches) != 1:
+            excluded(str(offers[0].get("player") or ""), market,
+                     ("SEASON_HISTORY_OR_PLAYER_MATCH_UNAVAILABLE",))
             continue
         player, history = matches[0]
         player = dict(player)
@@ -225,10 +240,12 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
         )
         player["team"] = team.get("abbreviation") or team.get("name") or player.get("team")
         if not player["team"]:
+            excluded(player["player"], market, ("TEAM_UNAVAILABLE",))
             continue
         context = (data.get("matchup_context") or {}).get(game_id, {})
         context = context.get(str(player["team_id"]), {}) if isinstance(context, Mapping) else {}
         if not isinstance(context, Mapping):
+            excluded(player["player"], market, ("MATCHUP_DATA_UNAVAILABLE",))
             continue
         point_spread = context.get("point_spread")
         if point_spread is None:
@@ -243,6 +260,7 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
                 isinstance(values, Mapping) and all(values.get(key) is not None for key in components)
                 for values in (allowances, league_allowances)
             ) or not isinstance(availability, Mapping) or not all(availability.get(key) for key in components):
+                excluded(player["player"], market, ("PRA_MATCHUP_COMPONENTS_UNAVAILABLE",))
                 continue
             allowances = {**allowances, "pra": sum(allowances[key] for key in components)}
             league_allowances = {**league_allowances, "pra": sum(league_allowances[key] for key in components)}
@@ -255,6 +273,7 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
             or not isinstance(league_allowances, Mapping)
             or data.get("league_pace") is None
         ):
+            excluded(player["player"], market, ("MATCHUP_DATA_INCOMPLETE",))
             continue
         target = {
             **context,
@@ -272,13 +291,40 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
             "defensive_allowance_available": availability,
         }
         best_by_price_type = {}
+        rejected_reasons: set[str] = set()
         for offer in offers:
             try:
                 projection = nba_projection.project_player_prop(
                     player, market, history, target, line=offer["line"], odds_offers=[offer]
                 )
-            except (ValueError, TypeError, KeyError):
+            except (ValueError, TypeError, KeyError) as exc:
+                rejected_reasons.add(f"INVALID_PROJECTION_INPUT:{type(exc).__name__}")
                 continue
+            if not nba_projection.zero_overlap_eligible(projection):
+                rejected_reasons.update(projection.reasons or ("HIT_PRICE_OR_EDGE_GATE",))
+                if projection.best_offer is None:
+                    try:
+                        price = float(offer["odds"])
+                        offered_line = float(offer["line"])
+                    except (ValueError, TypeError, KeyError):
+                        rejected_reasons.add("INVALID_OFFER_LINE_OR_PRICE")
+                    else:
+                        if not -265 <= price <= -115:
+                            rejected_reasons.add("PRICE_OUTSIDE_MINUS_265_TO_MINUS_115")
+                        if category == "threes" and offered_line != 2.5:
+                            rejected_reasons.add("THREES_REQUIRE_OFFERED_OVER_2_5")
+                        limits = nba_projection.STAT_THRESHOLDS.get(category)
+                        if limits and offered_line < limits[0]:
+                            rejected_reasons.add("LINE_BELOW_MINIMUM")
+                        if limits and projection.projected_value is not None and (
+                            projection.projected_value - offered_line < limits[1]
+                        ):
+                            rejected_reasons.add("CUSHION_BELOW_STRONG_LEAN")
+                        if price < -195:
+                            if projection.probability_over < 0.68:
+                                rejected_reasons.add("PARLAY_PRICE_REQUIRES_68_PERCENT_HIT_ESTIMATE")
+                            if projection.point_spread is not None and abs(projection.point_spread) >= 11.5:
+                                rejected_reasons.add("PARLAY_PRICE_BLOWOUT_SPREAD")
             best = best_by_price_type.get(projection.parlay_only)
             if nba_projection.zero_overlap_eligible(projection) and (
                 best is None
@@ -291,6 +337,12 @@ def _project(data: Mapping[str, Any], now: datetime) -> list[dict[str, Any]]:
                 )
             ):
                 best_by_price_type[projection.parlay_only] = projection
+        if not best_by_price_type:
+            excluded(player["player"], market, sorted(rejected_reasons))
+        elif not any(nba_projection.solid_core_eligible(p) for p in best_by_price_type.values()):
+            excluded(player["player"], market, nba_projection.core_exclusion_reasons(
+                next(iter(best_by_price_type.values()))
+            ))
         for best in best_by_price_type.values():
             item = asdict(best)
             item.update(
@@ -321,6 +373,19 @@ def _publish(
     }
     predictions = [row for row in predictions if str(row.get("game_id")) in live_games]
     tickets = nba_projection.build_zero_overlap_tickets(predictions)
+    ticket_players = {
+        _name(leg.get("player")) for ticket in tickets for leg in ticket.legs
+    }
+    for row in predictions:
+        if (
+            nba_projection.solid_core_eligible(row)
+            and _name(row.get("player")) not in ticket_players
+        ):
+            data.setdefault("api_audit", []).append({
+                "source": "selection", "player": row["player"], "market": row["market"],
+                "reasons": "CORE_NOT_SELECTED: combined odds, team/player uniqueness, or higher-ranked combination",
+                "timestamp": now.isoformat(),
+            })
     log_predictions = [row for row in predictions if not row.get("parlay_only")]
     logged_keys = {
         (str(row.get("game_id")), _name(row.get("player")), row.get("market"))
@@ -386,7 +451,7 @@ def main() -> int:
         if errors:
             print("NBA props: provider data incomplete; see API audit", file=sys.stderr)
         if data.get("odds_offers"):
-            predictions = _project(data, now)
+            predictions = _project(data, now, exclusions=data["api_audit"])
         else:
             predictions = []
         _publish(predictions, data, rows, now, secret)

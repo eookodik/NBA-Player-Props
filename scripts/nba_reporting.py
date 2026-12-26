@@ -254,6 +254,7 @@ def _normalise_prediction(record: Mapping[str, Any]) -> dict[str, Any]:
     for field in (
         "parlay_only", "point_spread", "l10_hit_rate", "projected_minutes",
         "season_minutes", "days_rest", "injury_status", "primary_star",
+        "season_three_pa_per_game", "season_three_pct",
     ):
         if field in record:
             row[field] = record[field]
@@ -893,18 +894,18 @@ def generate_markdown_report(
         )
     lines.extend([
         "## Zero-Overlap NBA Player Prop Parlays", "",
-        "Alt PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games "
+        "PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games "
         "played, and 22.0 season PRA per game. Pure Points props are excluded.",
         "",
         "Three-pointers are limited to Over 2.5 (3+) for players with at least 5.5 "
         "season 3PA/game and 34% season 3P%. Other lines are blocked.",
         "",
-        "Straight-bet prices must be -115 through -185. Alternate legs priced down to -265 "
+        "Straight-bet prices must be -115 through -195. Legs priced down to -265 "
         "are parlay-only and require at least 68% model hit probability. If a spread "
         "is available, its absolute value must be under 11.5 points.",
         "",
         "**Core Parlay Ring ($5.00):** one ticket of 2–3 high-probability Rebounds, Assists, "
-        "or PRA legs, with +180 to +380 combined odds. At least 68% model hit probability "
+        "PRA, or Over 2.5 threes legs, with +160 to +420 combined odds. At least 68% model hit probability "
         "and 80% L10 hit rate are required. No player repeats within or across tickets. "
         "Combined odds are estimates; confirm the sportsbook price, especially for same-game legs.",
         "",
@@ -954,9 +955,15 @@ def generate_markdown_report(
                 )
                 and 2 <= len(leg_rows) <= 3
                 and combined_odds is not None
-                and 180 <= combined_odds <= 380
+                and 160 <= combined_odds <= 420
                 and all(
-                    _key(row.get("market")) in {"pra", "points rebounds assists", "rebounds", "assists"}
+                    _market_components(row.get("market")) in {
+                        ("points", "rebounds", "assists"), ("rebounds",), ("assists",), ("threes",),
+                    }
+                    and (
+                        _market_components(row.get("market")) != ("threes",)
+                        or _numeric(row.get("line")) == 2.5
+                    )
                     for row in leg_rows
                 )
                 and all(
@@ -967,15 +974,22 @@ def generate_markdown_report(
                 and all(
                     (odds := _numeric(row.get("odds"))) is not None
                     and (
-                        -265 <= odds < -185
+                        -265 <= odds < -195
                         if row.get("parlay_only")
-                        else -185 <= odds <= -115
+                        else -195 <= odds <= -115
                     )
                     for row in leg_rows
                 )
                 and all(
                     (_numeric(row.get("season_minutes")) or 0) >= 28
-                    and bool(row.get("primary_star"))
+                    and (
+                        (
+                            (_numeric(row.get("season_three_pa_per_game")) or 0) >= 5.5
+                            and (_numeric(row.get("season_three_pct")) or 0) >= 34
+                        )
+                        if _market_components(row.get("market")) == ("threes",)
+                        else bool(row.get("primary_star"))
+                    )
                     and (_numeric(row.get("l10_hit_rate")) or 0) >= 0.80
                     and (_numeric(row.get("line_edge", row.get("edge"))) or 0) > 0
                     and _key(row.get("injury_status") or "available")
@@ -1012,7 +1026,7 @@ def generate_markdown_report(
         lines.extend([
             "",
             "Unavailable: fewer than 2 qualifying unique players or no 2–3-leg "
-            "combination falls within +180 to +380.",
+            "combination falls within +160 to +420.",
             "",
         ])
     else:
@@ -1037,7 +1051,7 @@ def generate_markdown_report(
         )
         and not row.get("parlay_only")
         and (odds := _numeric(row.get("odds"))) is not None
-        and -185 <= odds <= -115
+        and -195 <= odds <= -115
     ]
     if individual_plays:
         lines.extend(_prop_table(individual_plays))
@@ -1047,8 +1061,27 @@ def generate_markdown_report(
         lines.append("No plays available.")
     lines.append("")
 
-    audit_rows = _audit_report_rows(_records(api_audit))
+    audit_records = _records(api_audit)
+    selection_rows = [row for row in audit_records if row.get("source") == "selection"]
+    audit_rows = _audit_report_rows([
+        row for row in audit_records if row.get("source") != "selection"
+    ])
     lines.extend(["## Live Odds & API Credit Audit", ""])
+    if selection_rows:
+        lines.extend([
+            "### Selection exclusions", "",
+            "Offer exclusions and ring-only gates are shown below; an individual play may still qualify.",
+            "",
+            "| Player | Market | Exclusion reason |",
+            "|---|---|---|",
+        ])
+        seen_exclusions: set[tuple[str, str, str]] = set()
+        for row in selection_rows:
+            key = tuple(_text(row.get(field)) for field in ("player", "market", "reasons"))
+            if key not in seen_exclusions:
+                lines.append("| " + " | ".join(_md(value) for value in key) + " |")
+                seen_exclusions.add(key)
+        lines.append("")
     if not audit_rows:
         lines.extend(["No odds requests have been made.", ""])
     else:
