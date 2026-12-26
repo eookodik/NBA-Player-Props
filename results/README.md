@@ -1,6 +1,6 @@
 # NBA Player Props
 
-_Generated Dec 26, 2026 4:18 PM ET_
+_Generated Dec 26, 2026 4:21 PM ET_
 
 Historical grading: 109–82–0 from 191 settled props.
 
@@ -29,7 +29,7 @@ Unavailable: fewer than 2 qualifying unique players or no 2–3-leg combination 
 
 | Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |
 |---|---|---|---|---:|---:|---:|---:|---|
-| Dec 26, 2026 · 5:00 PM ET | IND @ UTA | Andrew Nembhard (IND) | Assists Over 7.5 | -148.0 | 9.39 | 1.89 | 73.1% | TOP PRIORITY |
+| Dec 26, 2026 · 5:00 PM ET | IND @ UTA | Andrew Nembhard (IND) | Assists Over 7.5 | -158.0 | 9.39 | 1.89 | 73.1% | TOP PRIORITY |
 | Dec 26, 2026 · 7:00 PM ET | TOR @ ORL | Anthony Black (ORL) | Assists Over 3.5 | -180.0 | 4.81 | 1.31 | 71.7% | STRONG LEAN |
 | Dec 26, 2026 · 6:00 PM ET | NOP @ BKN | Julius Randle (BKN) | Rebounds Over 6.5 | -136.0 | 8.15 | 1.65 | 72.3% | STRONG LEAN |
 | Dec 26, 2026 · 7:00 PM ET | TOR @ ORL | Tristan da Silva (ORL) | Made Threes Over 2.5 | -136.0 | 3.17 | 0.67 | 67.4% | STRONG LEAN |
@@ -38,11 +38,11 @@ Unavailable: fewer than 2 qualifying unique players or no 2–3-leg combination 
 
 | Source | Endpoint | Status | Records | Credits remaining | Credits used | Last request credits | Checked (ET) |
 |---|---|---|---:|---:|---:|---:|---|
-| ESPN (214 requests) | ESPN requests (aggregated) | 112 succeeded · 0 failed · 102 unknown | 309 | — | — | — | Dec 26, 4:17 PM ET |
-| odds_api | /v4/sports/basketball_nba/events | 200 | 7 | 15076 | 4924 | 0 | Dec 26, 4:17 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/6d44f442ccd625d5aa74066003030039/odds | 200 | 1 | 15068 | 4932 | 8 | Dec 26, 4:17 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/d9c0710852c86a326f1fc450fb4c25cd/odds | 200 | 1 | 15060 | 4940 | 8 | Dec 26, 4:17 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/a6fc2e76df6f3a0287aa5dd686ed7adf/odds | 200 | 1 | 15052 | 4948 | 8 | Dec 26, 4:17 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/3301eda55963f5f3b07831c63daf38c8/odds | 200 | 1 | 15044 | 4956 | 8 | Dec 26, 4:17 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/c93e7c4124dedbbbdae8c014f49b46ce/odds | 200 | 1 | 15036 | 4964 | 8 | Dec 26, 4:17 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/ab2c8ee57af001c27ae4db05e15e3b00/odds | 200 | 1 | 15028 | 4972 | 8 | Dec 26, 4:17 PM ET |
+| ESPN (215 requests) | ESPN requests (aggregated) | 23 succeeded · 0 failed · 192 unknown | 310 | — | — | — | Dec 26, 4:21 PM ET |
+| odds_api | /v4/sports/basketball_nba/events | 200 | 7 | 15028 | 4972 | 0 | Dec 26, 4:21 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/6d44f442ccd625d5aa74066003030039/odds | 200 | 1 | 15020 | 4980 | 8 | Dec 26, 4:21 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/d9c0710852c86a326f1fc450fb4c25cd/odds | 200 | 1 | 15012 | 4988 | 8 | Dec 26, 4:21 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/a6fc2e76df6f3a0287aa5dd686ed7adf/odds | 200 | 1 | 15004 | 4996 | 8 | Dec 26, 4:21 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/3301eda55963f5f3b07831c63daf38c8/odds | 200 | 1 | 14996 | 5004 | 8 | Dec 26, 4:21 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/c93e7c4124dedbbbdae8c014f49b46ce/odds | 200 | 1 | 14988 | 5012 | 8 | Dec 26, 4:21 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/ab2c8ee57af001c27ae4db05e15e3b00/odds | 200 | 1 | 14980 | 5020 | 8 | Dec 26, 4:21 PM ET |
