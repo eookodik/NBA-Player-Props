@@ -1,8 +1,8 @@
 # NBA Player Props
 
-The last generated report is dated Dec 26, 2026 and predates the current
-selection rules. Its individual picks and parlay tables have been withdrawn;
-do not use that snapshot to place bets.
+The last generated report was dated Dec 26, 2026 at 3:55 PM ET and predates
+the current selection rules. Its individual picks and parlay tables have been
+withdrawn; do not use that snapshot to place bets.
 
 Historical grading at that snapshot: 109–82–0 from 191 settled props.
 
