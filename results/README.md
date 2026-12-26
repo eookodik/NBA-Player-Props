@@ -1,8 +1,8 @@
 # NBA Player Props
 
-_Generated Dec 25, 2026 3:05 PM ET_
+_Generated Dec 26, 2026 3:55 PM ET_
 
-Historical grading: 96–76–0 from 172 settled props.
+Historical grading: 109–82–0 from 191 settled props.
 
 ## Zero-Overlap NBA Player Prop Parlays
 
@@ -32,23 +32,26 @@ Unavailable: insufficient qualifying unique players under the team limit.
 
 | Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |
 |---|---|---|---|---:|---:|---:|---:|---|
-| Dec 25, 2026 · 10:30 PM ET | DEN @ GSW | Stephen Curry (GSW) | Points + Rebounds + Assists Over 32.5 | -182.0 | 40.53 | 8.03 | 86.2% | TOP PRIORITY |
-| Dec 25, 2026 · 10:30 PM ET | DEN @ GSW | Jamal Murray (DEN) | Points Over 21.5 | -174.0 | 30.01 | 8.51 | 83.3% | TOP PRIORITY |
-| Dec 25, 2026 · 10:30 PM ET | DEN @ GSW | Jamal Murray (DEN) | Made Threes Over 2.5 | -120.0 | 4.37 | 1.87 | 77.4% | TOP PRIORITY |
-| Dec 25, 2026 · 8:00 PM ET | OKC @ MIN | Jared McCain (OKC) | Points Over 15.5 | -112.0 | 20.13 | 4.63 | 86.6% | TOP PRIORITY |
-| Dec 25, 2026 · 10:30 PM ET | DEN @ GSW | Jamal Murray (DEN) | Points + Rebounds + Assists Over 32.5 | -174.0 | 41.79 | 9.29 | 76.7% | TOP PRIORITY |
-| Dec 25, 2026 · 10:30 PM ET | DEN @ GSW | Stephen Curry (GSW) | Points Over 24.5 | -178.0 | 30.23 | 5.73 | 76.2% | TOP PRIORITY |
-| Dec 25, 2026 · 10:30 PM ET | DEN @ GSW | Stephen Curry (GSW) | Rebounds Over 4.5 | 178.0 | 6.07 | 1.57 | 69.1% | STRONG LEAN |
-| Dec 25, 2026 · 8:00 PM ET | OKC @ MIN | Jared McCain (OKC) | Made Threes Over 2.5 | 106.0 | 3.3 | 0.8 | 74.3% | STRONG LEAN |
-| Dec 25, 2026 · 8:00 PM ET | OKC @ MIN | Rudy Gobert (MIN) | Points + Rebounds + Assists Over 22.5 | -162.0 | 27.39 | 4.89 | 68.0% | STRONG LEAN |
-| Dec 25, 2026 · 5:00 PM ET | PHI @ LAL | Austin Reaves (LAL) | Points + Rebounds + Assists Over 37.5 | -180.0 | 41.7 | 4.2 | 64.4% | STRONG LEAN |
+| Dec 26, 2026 · 5:00 PM ET | IND @ UTA | Aaron Nesmith (IND) | Made Threes Over 2.5 | 136.0 | 4.95 | 2.45 | 97.9% | TOP PRIORITY |
+| Dec 26, 2026 · 5:00 PM ET | IND @ UTA | Andrew Nembhard (IND) | Assists Over 7.5 | -152.0 | 10.91 | 3.41 | 99.0% | TOP PRIORITY |
+| Dec 26, 2026 · 5:00 PM ET | IND @ UTA | Aaron Nesmith (IND) | Points Over 15.5 | -113.0 | 24.94 | 9.44 | 92.2% | TOP PRIORITY |
+| Dec 26, 2026 · 5:00 PM ET | IND @ UTA | Aaron Nesmith (IND) | Points + Rebounds + Assists Over 20.5 | -174.0 | 31.01 | 10.51 | 88.8% | TOP PRIORITY |
+| Dec 26, 2026 · 6:00 PM ET | NOP @ BKN | Mikel Brown Jr. (BKN) | Made Threes Over 2.5 | -132.0 | 3.49 | 0.99 | 83.1% | STRONG LEAN |
+| Dec 26, 2026 · 8:00 PM ET | PHX @ DAL | Cooper Flagg (DAL) | Points + Rebounds + Assists Over 44.5 | -160.0 | 52.3 | 7.8 | 83.9% | TOP PRIORITY |
+| Dec 26, 2026 · 5:00 PM ET | IND @ UTA | Andrew Nembhard (IND) | Made Threes Over 1.5 | -138.0 | 2.25 | 0.75 | 70.9% | STRONG LEAN |
+| Dec 26, 2026 · 8:00 PM ET | PHX @ DAL | Cooper Flagg (DAL) | Assists Over 8.5 | -112.0 | 10.92 | 2.42 | 78.1% | TOP PRIORITY |
+| Dec 26, 2026 · 7:00 PM ET | TOR @ ORL | Desmond Bane (ORL) | Made Threes Over 3.5 | 102.0 | 4.73 | 1.23 | 75.3% | TOP PRIORITY |
+| Dec 26, 2026 · 8:00 PM ET | PHX @ DAL | Cooper Flagg (DAL) | Points Over 29.5 | -130.0 | 33.82 | 4.32 | 67.2% | STRONG LEAN |
 
 ## Live Odds & API Credit Audit
 
 | Source | Endpoint | Status | Records | Credits remaining | Credits used | Last request credits | Checked (ET) |
 |---|---|---|---:|---:|---:|---:|---|
-| ESPN (119 requests) | ESPN requests (aggregated) | 21 succeeded · 0 failed · 98 unknown | 207 | — | — | — | Dec 25, 3:05 PM ET |
-| odds_api | /v4/sports/basketball_nba/events | 200 | 4 | 15855 | 4145 | 0 | Dec 25, 3:05 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/dfd908bad3a3bfcae9e08bf128273b18/odds | 200 | 1 | 15845 | 4155 | 10 | Dec 25, 3:05 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/2b7218aa25cf98318a40e6f2469a5c5d/odds | 200 | 1 | 15835 | 4165 | 10 | Dec 25, 3:05 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/85a2379bc49135f2759709e55af0c4c6/odds | 200 | 1 | 15825 | 4175 | 10 | Dec 25, 3:05 PM ET |
+| ESPN (120 requests) | ESPN requests (aggregated) | 23 succeeded · 0 failed · 97 unknown | 215 | — | — | — | Dec 26, 3:55 PM ET |
+| odds_api | /v4/sports/basketball_nba/events | 200 | 7 | 15168 | 4832 | 0 | Dec 26, 3:55 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/6d44f442ccd625d5aa74066003030039/odds | 200 | 1 | 15158 | 4842 | 10 | Dec 26, 3:55 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/d9c0710852c86a326f1fc450fb4c25cd/odds | 200 | 1 | 15148 | 4852 | 10 | Dec 26, 3:55 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/a6fc2e76df6f3a0287aa5dd686ed7adf/odds | 200 | 1 | 15138 | 4862 | 10 | Dec 26, 3:55 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/3301eda55963f5f3b07831c63daf38c8/odds | 200 | 1 | 15128 | 4872 | 10 | Dec 26, 3:55 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/c93e7c4124dedbbbdae8c014f49b46ce/odds | 200 | 1 | 15118 | 4882 | 10 | Dec 26, 3:55 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/ab2c8ee57af001c27ae4db05e15e3b00/odds | 200 | 1 | 15108 | 4892 | 10 | Dec 26, 3:55 PM ET |
