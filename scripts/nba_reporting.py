@@ -897,15 +897,15 @@ def generate_markdown_report(
         "PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games "
         "played, and 22.0 season PRA per game. Pure Points props are excluded.",
         "",
-        "Three-pointers are limited to Over 2.5 (3+) for players with at least 5.5 "
-        "season 3PA/game and 34% season 3P%. Other lines are blocked.",
+        "Three-pointers are limited to offered Over 2.5 or 3.0 lines for players with at least 5.5 "
+        "season 3PA/game and 34% season 3P%. Over 3.0 pushes on exactly 3 makes.",
         "",
-        "Straight-bet prices must be -115 through -195. Legs priced down to -265 "
+        "Straight-bet prices must be -115 through -195 ($25–$30 core units). Legs priced down to -265 "
         "are parlay-only and require at least 68% model hit probability. If a spread "
         "is available, its absolute value must be under 11.5 points.",
         "",
         "**Core Parlay Ring ($5.00):** one ticket of 2–3 high-probability Rebounds, Assists, "
-        "PRA, or Over 2.5 threes legs, with +160 to +420 combined odds. At least 68% model hit probability "
+        "PRA, or qualifying threes legs, with +160 to +420 combined odds. At least 68% model hit probability "
         "and 80% L10 hit rate are required. No player repeats within or across tickets. "
         "Combined odds are estimates; confirm the sportsbook price, especially for same-game legs.",
         "",
@@ -916,6 +916,9 @@ def generate_markdown_report(
         "",
         "Season role and shooting eligibility are derived from season game logs; "
         "missing usage, experience, rookie flag, or spread alone does not disqualify a player.",
+        "",
+        "Projections blend 55% last-five and 45% season stats. Signed live spreads can reduce "
+        "fourth-quarter minutes for PRA, Assists and Rebounds; verified OUT co-stars can provide a capped boost.",
         "",
     ])
     accepted: list[dict[str, Any]] = []
@@ -962,7 +965,10 @@ def generate_markdown_report(
                     }
                     and (
                         _market_components(row.get("market")) != ("threes",)
-                        or _numeric(row.get("line")) == 2.5
+                        or (
+                            (line := _numeric(row.get("line"))) is not None
+                            and 2.5 <= line <= 3.0
+                        )
                     )
                     for row in leg_rows
                 )
@@ -1047,7 +1053,10 @@ def generate_markdown_report(
         and _market_components(row.get("market")) != ("points",)
         and (
             _market_components(row.get("market")) != ("threes",)
-            or _numeric(row.get("line")) == 2.5
+            or (
+                (line := _numeric(row.get("line"))) is not None
+                and 2.5 <= line <= 3.0
+            )
         )
         and not row.get("parlay_only")
         and (odds := _numeric(row.get("odds"))) is not None

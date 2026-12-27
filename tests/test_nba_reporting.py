@@ -235,6 +235,27 @@ class ReportingTests(unittest.TestCase):
         self.assertIn("Player 1", ring)
         self.assertLess(individual.index("Player 0"), individual.index("Player 1"))
 
+    def test_whole_number_threes_line_appears_in_ring_and_individual(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        props = [
+            self._prediction(
+                f"game-{index}", f"Shooter {index}", "threes", line=3.0,
+                game_time="2026-12-20T20:00:00-05:00", team=team,
+                probability_over=0.8, odds=-115, projected_minutes=34,
+                season_minutes=34, season_three_pa_per_game=6,
+                season_three_pct=40, line_edge=1, l10_hit_rate=0.9,
+                days_rest=1,
+            )
+            for index, team in enumerate(("AAA", "BBB"))
+        ]
+        report = generate_markdown_report(
+            props, generated_at=generated, parlays=build_zero_overlap_tickets(props),
+        )
+        ring, individual = report.split("## Top Individual NBA Player Prop Plays")
+        self.assertIn("Shooter 0", ring)
+        self.assertIn("Shooter 0", individual)
+        self.assertIn("Made Threes Over 3", individual)
+
     def test_missing_matchup_is_not_inferred(self):
         row = self._prediction(
             "game", "Player", "rebounds", line=5.5,

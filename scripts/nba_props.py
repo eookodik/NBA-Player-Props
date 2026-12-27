@@ -205,6 +205,16 @@ def _project(
             by_name[_name(player["player"])].append((dict(player), rows))
 
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    out_ids = {
+        str(record["player_id"])
+        for record in data.get("injury_statuses") or []
+        if isinstance(record, Mapping) and record.get("player_id")
+        and str(record.get("status") or "").strip().casefold() == "out"
+    }
+    out_costars = [
+        player for player in (data.get("player_history") or {}).values()
+        if isinstance(player, Mapping) and str(player.get("player_id") or "") in out_ids
+    ]
     for offer in data.get("odds_offers", []):
         game_id = str(offer.get("game_id") or "")
         market = MARKETS.get(str(offer.get("market") or ""))
@@ -248,8 +258,6 @@ def _project(
             excluded(player["player"], market, ("MATCHUP_DATA_UNAVAILABLE",))
             continue
         point_spread = context.get("point_spread")
-        if point_spread is None:
-            point_spread = game.get("point_spread", game.get("spread"))
         category = market.removeprefix("player_")
         allowances = context.get("defensive_allowance")
         league_allowances = context.get("league_defensive_allowance")
@@ -284,6 +292,7 @@ def _project(
             "away_team": game.get("away_team"),
             "team_id": player["team_id"],
             "injury_statuses": data.get("injury_statuses"),
+            "out_costars": out_costars,
             "league_pace": data.get("league_pace"),
             "point_spread": point_spread,
             "defensive_allowance": allowances.get(category),
@@ -311,8 +320,8 @@ def _project(
                     else:
                         if not -265 <= price <= -115:
                             rejected_reasons.add("PRICE_OUTSIDE_MINUS_265_TO_MINUS_115")
-                        if category == "threes" and offered_line != 2.5:
-                            rejected_reasons.add("THREES_REQUIRE_OFFERED_OVER_2_5")
+                        if category == "threes" and not 2.5 <= offered_line <= 3.0:
+                            rejected_reasons.add("THREES_REQUIRE_OFFERED_OVER_2_5_TO_3_0")
                         limits = nba_projection.STAT_THRESHOLDS.get(category)
                         if limits and offered_line < limits[0]:
                             rejected_reasons.add("LINE_BELOW_MINIMUM")

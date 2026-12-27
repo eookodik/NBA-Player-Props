@@ -8,15 +8,17 @@ Historical grading: 109–82–0 from 191 settled props.
 
 PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games played, and 22.0 season PRA per game. Pure Points props are excluded.
 
-Three-pointers are limited to Over 2.5 (3+) for players with at least 5.5 season 3PA/game and 34% season 3P%. Other lines are blocked.
+Three-pointers are limited to offered Over 2.5–3.0 lines for players with at least 5.5 season 3PA/game and 34% season 3P%. Over 3.0 pushes on exactly three makes. Other lines are blocked.
 
-Straight-bet prices must be -115 through -195. Legs priced down to -265 are parlay-only and require at least 68% model hit probability. If a spread is available, its absolute value must be under 11.5 points.
+Straight-bet prices must be -115 through -195 ($25–$30 core units). Legs priced down to -265 are parlay-only and require at least 68% model hit probability. If a spread is available, its absolute value must be under 11.5 points.
 
-**Core Parlay Ring ($5.00):** one ticket of 2–3 high-probability Rebounds, Assists, PRA, or Over 2.5 threes legs, with +160 to +420 combined odds. At least 68% model hit probability and 80% L10 hit rate are required. No player repeats within or across tickets. Combined odds are estimates; confirm the sportsbook price, especially for same-game legs.
+**Core Parlay Ring ($5.00):** one ticket of 2–3 high-probability Rebounds, Assists, PRA, or qualifying threes legs, with +160 to +420 combined odds. At least 68% model hit probability and 80% L10 hit rate are required. No player repeats within or across tickets. Combined odds are estimates; confirm the sportsbook price, especially for same-game legs.
 
 Out/Doubtful players are excluded; Questionable players are kept off the ring. Back-to-back players require confirmed active status, 32+ MPG, and an 85%+ L10 hit rate; a 5% projection haircut applies after 38+ minutes the previous day. Hit estimates are model estimates, not guarantees.
 
 Season role and shooting eligibility are derived from season game logs; missing usage, experience, rookie flag, or spread alone does not disqualify a player.
+
+Projections blend 55% last-five and 45% season stats. Signed live spreads can reduce fourth-quarter minutes for PRA, Assists and Rebounds; verified OUT co-stars can provide a capped boost. The historical recommendations below were generated before this methodology change.
 
 ### Core Parlay Ring ($5.00)
 
