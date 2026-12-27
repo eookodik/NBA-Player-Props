@@ -24,15 +24,34 @@ their season statistics and recent game history. Rosters help identify offered
 players who have not appeared in the recent box scores. A missing season game
 log is not treated as a full-season sample.
 
-For each statistic the baseline is 60% of the available season per-game
-average plus 40% of the last seven games' per-game average (or all available
-games when fewer than seven are available). The baseline is multiplied by:
+For each statistic the baseline is 45% of the available season per-game
+average plus 55% of the last five games' per-game average (or all available
+games when fewer than five are available). If a last-five game is missing the
+statistic, the projection is unavailable rather than substituting an older game.
+The baseline is multiplied by:
 
 1. The opponent's per-game allowance for that statistic divided by the league
    average allowance for that statistic.
 2. The mean pace of the two teams divided by league-average pace, capped to
    the range 0.85–1.15.
 3. 1.02 at home or 1.00 away, a fixed heuristic rather than a fitted estimate.
+
+FanDuel game spreads are requested with the live event odds and mapped to
+each team with the sportsbook sign (negative for favorites). For PRA, Assists,
+and Rebounds, a favorite at -11.5 or shorter, or an underdog at +12.5 or
+longer, has its expected fourth-quarter minutes discounted by 8%, increasing
+by one percentage point per additional spread point to a maximum of 14%.
+Assuming one quarter of projected minutes occurs in the fourth quarter, both
+projected minutes and the stat projection are multiplied by `1 - discount/4`.
+This is a heuristic, not a measured benching probability. If the spread is
+unavailable, no discount is inferred and the acquisition error is reported.
+
+For those same markets, each teammate confirmed OUT who has a complete season
+log with at least 15 games, 28 MPG, and 22 PRA/game adds a 3% projection
+boost, capped at 9%. Teammate identity and team must match, and questionable
+or doubtful players do not trigger it. This is an uncalibrated usage, rebound,
+and assist opportunity heuristic, not an observed on/off split; missing
+teammate history yields no inferred boost.
 
 When a provider's pace is unavailable, the box-score approximation of team
 possessions is `FGA - offensive rebounds + turnovers + 0.44 * FTA`; the
@@ -45,7 +64,7 @@ inputs, missing configuration, and publication failures still fail explicitly.
 Only FanDuel overs are considered. PRA (`player_points_rebounds_assists`),
 Assists (`player_assists`), Rebounds (`player_rebounds`), and Made Threes
 (`player_threes`) are explicitly enabled. Straight-bet prices must fall between
--115 and -195, inclusive. Legs below -195 and down to -265 are parlay-only:
+-115 and -195, inclusive, with $25–$30 core unit sizing. Legs below -195 and down to -265 are parlay-only:
 they require at least a 68% model hit probability; any available point spread
 must have an absolute value below 11.5. An unknown spread does not
 block an otherwise qualifying alternate; it does not establish that a game is
@@ -58,9 +77,10 @@ props are excluded from both individual plays and parlay legs.
 
 Made Threes props require at least 5.5 season 3PA/game and 34% season
 3P%, calculated from season makes and attempts.
-Only Over 2.5 (3+) is eligible;
-other lines, including Over 3.5 and 4.5, are blocked. A lower line is selected
-only when an actual Over 2.5 offer exists; the pipeline never invents its odds.
+Only offered lines from Over 2.5 through Over 3.0 are eligible; Over 3.0
+requires four makes to win and pushes on exactly three. Lines below 2.5 or
+above 3.0, including Over 3.5 and 4.5, are blocked. The pipeline never
+invents a line or its odds.
 Rookie status, career-season count, and a 15-game rolling shooting sample
 are not required.
 
@@ -68,7 +88,7 @@ are not required.
 |---|---:|---:|---:|
 | Rebounds | 4.5 | 1.3 | 2.0 |
 | Assists | 3.5 | 1.2 | 1.8 |
-| Made threes | 2.5 only | 0.65 | 1.0 |
+| Made threes | 2.5–3.0 | 0.65 | 1.0 |
 | PRA (points + rebounds + assists) | 20.5 | 4.0 | 6.0 |
 
 Players listed Out or Doubtful and started games are excluded
@@ -89,12 +109,12 @@ confirmation of active status.
 
 Create one **2-to-3-leg Core Parlay Ring ($5.00)** with combined odds from +160 to
 +420. All qualifying TOP PRIORITY and STRONG LEAN players in Rebounds, Assists,
-PRA, or Made Threes Over 2.5 are considered, with at least 68% model
+PRA, or qualifying Made Threes are considered, with at least 68% model
 hit probability, positive projection edge, and at least
 8 of the last 10 games over the line (80% L10 hit rate). Require at least 1
 day of rest unless the back-to-back alpha exception applies, and keep at most
 one player per team. Pure Points are never ring legs. Made Threes retain
-the strict season shooting thresholds and exact Over 2.5 line restriction.
+the strict season shooting thresholds and 2.5–3.0 line restriction.
 If any of the last ten games lacks the relevant statistic, or rest is
 unknown, the player does not qualify for the Solid Core.
 
@@ -103,7 +123,8 @@ pad, split, or fall back to 6-to-7-leg multi-SGP stacks. No player or SGP core
 may appear in more than one generated ticket. Player identity is checked by
 both normalized name and player ID. Combined odds multiply the individual
 decimal prices and are estimates, not a quoted sportsbook parlay price;
-confirm the actual combined price, especially for same-game legs.
+confirm the actual combined price, especially for same-game legs. A push on
+an Over 3.0 leg changes the settled parlay payout.
 
 PRA sums all three statistics per game and their defensive allowances; it
 requires all three components.

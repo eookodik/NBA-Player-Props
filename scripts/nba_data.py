@@ -23,6 +23,7 @@ import sqlite3
 import time
 import contextvars
 import unicodedata
+import math
 from pathlib import Path
 import urllib.error
 import urllib.parse
@@ -754,6 +755,8 @@ def _injury_records(injuries: Any) -> list[dict[str, Any]]:
         if not isinstance(value, Mapping):
             return
         team = _team_record(value.get("team")) or inherited_team
+        if team is None and isinstance(value.get("injuries"), list) and value.get("id"):
+            team = _team_record(value)
         athlete = value.get("athlete")
         if isinstance(athlete, Mapping):
             status_value = value.get("status") or value.get("type") or value.get("details")
@@ -994,7 +997,7 @@ def _player_history(records: Iterable[Mapping[str, Any]]) -> dict[str, dict[str,
             "season_games": len(games),
             "season_stats": averages,
             "season_history": games,
-            "last7": list(reversed(games[-7:])),
+            "last5": list(reversed(games[-5:])),
         }
     return result
 
@@ -1232,6 +1235,30 @@ def fetch_event_odds(
     return result if isinstance(result, dict) else None
 
 
+def _team_spreads(event: Mapping[str, Any], odds: Mapping[str, Any]) -> dict[str, float]:
+    """Return signed FanDuel spreads keyed by the exact Odds API team name."""
+    for book in odds.get("bookmakers", []):
+        if not isinstance(book, Mapping) or str(book.get("key", "")).casefold() != "fanduel":
+            continue
+        for market in book.get("markets", []):
+            if not isinstance(market, Mapping) or market.get("key") != "spreads":
+                continue
+            spreads: dict[str, float] = {}
+            for outcome in market.get("outcomes", []):
+                if not isinstance(outcome, Mapping):
+                    continue
+                name = str(outcome.get("name") or "")
+                try:
+                    point = float(outcome.get("point"))
+                except (TypeError, ValueError):
+                    continue
+                if name in {event.get("home_team"), event.get("away_team")} and math.isfinite(point):
+                    spreads[name] = point
+            if len(spreads) == 2 and math.isclose(sum(spreads.values()), 0, abs_tol=1e-9):
+                return spreads
+    return {}
+
+
 def acquire_nba_data(
     target_date: date | str,
     *,
@@ -1300,6 +1327,7 @@ def acquire_nba_data(
             schedule = {"events": []}
     event_odds: dict[str, Any] = {}
     odds_offers: list[dict[str, Any]] = []
+    game_spreads: dict[str, dict[str, float]] = {}
     for event in odds_events:
         event_id = event.get("id")
         if event_id is None:
@@ -1308,6 +1336,7 @@ def acquire_nba_data(
             str(event_id),
             api_key=api_key,
             commence_time=event.get("commence_time"),
+            markets=(*DEFAULT_PROP_MARKETS, "spreads"),
             timeout=timeout,
             fetcher=fetcher,
         )
@@ -1315,11 +1344,29 @@ def acquire_nba_data(
             errors.append(f"event_odds:{event_id}:unavailable")
             continue
         event_odds[str(event_id)] = odds
+        matched_game = _matched_game_id(event, games)
+        spreads = _team_spreads(event, odds)
+        if matched_game and spreads:
+            game = games_by_id[matched_game]
+            game_spreads[matched_game] = {
+                str(team["team_id"]): spreads[event[f"{side}_team"]]
+                for side in ("home", "away")
+                if (team := game.get(f"{side}_team") or {}).get("team_id")
+            }
+        else:
+            errors.append(f"spread:{event_id}:unavailable")
+            audit.append({
+                "source": "odds_api",
+                "endpoint": f"/v4/sports/{ODDS_SPORT}/events/{event_id}/odds",
+                "status": "SPREAD_UNAVAILABLE",
+                "records": 0,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
         odds_offers.extend(
             _normalize_odds_offers(
                 event_id,
                 odds,
-                game_id=_matched_game_id(event, games),
+                game_id=matched_game,
             )
         )
     odds_request_failed = _odds_events_request_failed(audit)
@@ -1449,7 +1496,14 @@ def acquire_nba_data(
         injuries = {"teams": team_injuries} if len(team_injuries) == len(selected_team_ids) else None
     if odds_offers and injuries is None:
         errors.append("injuries:unavailable")
-    injury_statuses = _injury_records(injuries) if injuries is not None else []
+    if isinstance(injuries, Mapping) and isinstance(injuries.get("teams"), Mapping):
+        injury_statuses = []
+        for team_id, team_injuries in injuries["teams"].items():
+            for record in _injury_records(team_injuries):
+                record["team_id"] = record.get("team_id") or str(team_id)
+                injury_statuses.append(record)
+    else:
+        injury_statuses = _injury_records(injuries) if injuries is not None else []
 
     team_stats: dict[str, Any] = {}
     team_stats_errors: list[str] = []
@@ -1475,6 +1529,18 @@ def acquire_nba_data(
         if row.get("game_id") in recent_ids and row["game_date"] < day.isoformat()
     ]
     player_history = _player_history(player_logs)
+    for injury in injury_statuses:
+        player_id = injury.get("player_id")
+        team_id = injury.get("team_id")
+        if (
+            str(injury.get("status") or "").strip().casefold() == "out"
+            and player_id and team_id and str(team_id) in selected_team_ids
+        ):
+            entry = player_history.setdefault(str(player_id), {
+                "player_id": str(player_id), "player": injury.get("player"),
+                "team_id": str(team_id), "team": injury.get("team"),
+            })
+            entry["team_id"] = str(team_id)
     offered_names = {
         _player_name_key(offer.get("player"))
         for offer in odds_offers
@@ -1497,7 +1563,12 @@ def acquire_nba_data(
     for player_id, player in player_history.items():
         player["season_history_complete"] = False
         name = _player_name_key(player.get("player"))
-        if name not in offered_names:
+        injured_out = any(
+            str(record.get("player_id") or "") == str(player_id)
+            and str(record.get("status") or "").strip().casefold() == "out"
+            for record in injury_statuses
+        )
+        if name not in offered_names and not injured_out:
             continue
         payload = fetch_player_gamelog(player_id, season_year, timeout=timeout, fetcher=fetcher)
         if payload is None:
@@ -1639,6 +1710,7 @@ def acquire_nba_data(
                 "game_id": game_id,
                 "team_id": team_id,
                 "opponent_team_id": opponent_id,
+                "point_spread": game_spreads.get(game_id, {}).get(str(team_id)),
                 "is_home": side == "home_team",
                 "team_pace": team_paces.get(team_id),
                 "opponent_pace": team_paces.get(opponent_id),
@@ -1756,6 +1828,8 @@ def _normalize_odds_offers(
             continue
         for market in bookmaker.get("markets", []):
             if not isinstance(market, Mapping):
+                continue
+            if market.get("key") == "spreads":
                 continue
             for outcome in market.get("outcomes", []):
                 if not isinstance(outcome, Mapping):

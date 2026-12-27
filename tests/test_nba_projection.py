@@ -98,7 +98,47 @@ def _offer(line, odds=-135, market="player_points", alternate=False, **changes):
 
 
 class ProjectionTests(unittest.TestCase):
-    def test_baseline_is_60_percent_season_and_40_percent_last_seven(self):
+    def test_signed_blowout_curve_affects_only_requested_markets(self):
+        rows = _history([20] * 15, minutes=32)
+        player = _player()
+        baseline = project_player_prop(player, "pra", rows, _target(), line=20.5)
+        for spread, discount in [(-11.49, 0), (-11.5, 0.08), (-14.5, 0.11),
+                                 (-17.5, 0.14), (12.49, 0), (12.5, 0.08),
+                                 (18.5, 0.14)]:
+            with self.subTest(spread=spread):
+                result = project_player_prop(player, "pra", rows, _target(point_spread=spread), line=20.5)
+                self.assertAlmostEqual(result.blowout_quarter_discount, discount)
+                self.assertAlmostEqual(result.projected_value, baseline.projected_value * (1 - discount / 4))
+                self.assertAlmostEqual(result.projected_minutes, baseline.projected_minutes * (1 - discount / 4))
+        threes = project_player_prop(player, "threes", rows, _target(point_spread=-20), line=2.5)
+        self.assertEqual(threes.blowout_quarter_discount, 0)
+
+    def test_whole_threes_line_accounts_for_pushes(self):
+        rows = _history([25] * 15)
+        for index, row in enumerate(rows):
+            row["stats"]["threes"] = 3 if index % 2 else 5
+        projection = project_player_prop(
+            _player(), "threes", rows, _target(), line=3.0,
+            odds_offers=[_offer(3.0, market="player_threes")],
+        )
+        self.assertTrue(projection.eligible)
+        self.assertGreater(projection.probability_push, 0)
+        self.assertAlmostEqual(
+            projection.probability_over + projection.probability_under + projection.probability_push, 1
+        )
+        self.assertAlmostEqual(
+            projection.raw_unit_edge,
+            projection.probability_over * 100 / 135 - projection.probability_under,
+        )
+
+    def test_missing_last_five_stat_does_not_replace_it_with_older_game(self):
+        rows = _history([20] * 15)
+        del rows[-1]["stats"]["assists"]
+        result = project_player_prop(_player(), "pra", rows, _target(), line=20.5)
+        self.assertIsNone(result.projected_value)
+        self.assertIn("RECENT_STATS_INCOMPLETE", result.reasons)
+
+    def test_baseline_is_45_percent_season_and_55_percent_last_five(self):
         rows = _history([10, 10, 10, 20, 20, 20, 20, 20, 20, 20])
         rows = [
             {**row, "stats": {**row["stats"], "rebounds": 5, "assists": 4}}
@@ -113,11 +153,11 @@ class ProjectionTests(unittest.TestCase):
             odds_offers=[_offer(20.5, market="player_points_rebounds_assists")],
         )
         # PRA is points plus rebounds plus assists: season 26, recent 29.
-        self.assertAlmostEqual(projection.projected_value, 27.2)
+        self.assertAlmostEqual(projection.projected_value, 27.65)
         self.assertEqual(projection.sample_size, 10)
         self.assertIn("SEASON_ROLE_NOT_QUALIFIED", projection.reasons)
 
-    def test_last_seven_uses_available_games_without_minimum_seven(self):
+    def test_last_five_uses_available_games_without_minimum_five(self):
         rows = [
             {**row, "stats": {**row["stats"], "rebounds": 5, "assists": 4}}
             for row in _history([18, 19, 20])
@@ -160,14 +200,14 @@ class ProjectionTests(unittest.TestCase):
         self.assertTrue(projection.eligible)
 
     def test_high_cushion_is_not_rejected_by_negative_raw_unit_ev(self):
-        rows = _history([0] * 13 + [100, 100])
+        rows = _history([0] * 14 + [200])
         projection = project_player_prop(
             _player(),
             "pra",
             rows,
             _target(),
             line=20.5,
-            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-185)],
+            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-195)],
         )
         self.assertGreaterEqual(projection.cushion, 4.5)
         self.assertLess(projection.raw_unit_edge, 0)
@@ -682,7 +722,7 @@ class DedicatedParlayTests(unittest.TestCase):
         ]
         projection = project_player_prop(player, "pra", rows, target, line=29.5, odds_offers=offers)
         self.assertEqual(projection.line, 30.5)
-        self.assertAlmostEqual(projection.projected_value, projection.season_average * 0.6 + projection.recent_average * 0.4)
+        self.assertAlmostEqual(projection.projected_value, projection.season_average * 0.45 + projection.recent_average * 0.55)
         self.assertFalse(solid_core_eligible(projection))
 
     def test_core_allows_one_player_per_team(self):

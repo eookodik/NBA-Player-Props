@@ -12,9 +12,9 @@ from statistics import mean, stdev
 from typing import Any, Iterable, Mapping, Sequence
 
 
-SEASON_WEIGHT = 0.60
-RECENT_WEIGHT = 0.40
-RECENT_GAMES = 7
+SEASON_WEIGHT = 0.45
+RECENT_WEIGHT = 0.55
+RECENT_GAMES = 5
 MIN_SEASON_MINUTES = 24.0
 MAIN_MAX_NEGATIVE_ODDS = -115
 MIN_STRAIGHT_ODDS = -195
@@ -55,7 +55,8 @@ B2B_HEAVY_PROJECTION_FACTOR = 0.95
 L10_GAMES = 10
 SHOOTER_MIN_ATTEMPTS_PER_GAME = 5.5
 SHOOTER_MIN_THREE_POINT_PERCENTAGE = 34.0
-MAX_THREES_LINE = 2.5
+MAX_THREES_LINE = 3.0
+MIN_THREES_LINE = 2.5
 CORE_MIN_COMBINED_ODDS = 160
 CORE_MAX_COMBINED_ODDS = 420
 
@@ -70,6 +71,7 @@ class PropProjection:
     probability_over: float
     probability_under: float
     sample_size: int
+    probability_push: float = 0.0
     edge: float | None = None
     odds: float | None = None
     side: str = "over"
@@ -107,6 +109,8 @@ class PropProjection:
     season_three_pct: float | None = None
     point_spread: float | None = None
     parlay_only: bool = False
+    blowout_quarter_discount: float = 0.0
+    injury_boost: float = 0.0
 
     @property
     def cushion(self) -> float | None:
@@ -263,7 +267,10 @@ def _recent_rows(
 ) -> tuple[Mapping[str, Any], ...]:
     if isinstance(history, Mapping):
         recent: Any = (
-            history.get("last7")
+            history.get("last5")
+            or history.get("last_5")
+            or history.get("last_5_games")
+            or history.get("last7")
             or history.get("last_7")
             or history.get("last_7_games")
         )
@@ -325,16 +332,24 @@ def _probability_over(
     return min(1.0, max(0.0, 1.0 - _normal_cdf(boundary, projection, deviation)))
 
 
-def calculate_raw_unit_edge(probability: float, american_odds: float) -> float:
+def calculate_raw_unit_edge(probability: float, american_odds: float, push_probability: float = 0.0) -> float:
     """Return expected net units per unit staked; informational, not a filter."""
     chance = _number(probability, "probability")
     price = _number(american_odds, "american_odds")
-    if not 0 <= chance <= 1:
+    push = _number(push_probability, "push_probability")
+    if not 0 <= chance <= 1 or not 0 <= push <= 1 - chance:
         raise ValueError("probability must be between 0 and 1")
     if price == 0:
         raise ValueError("american_odds must not be zero")
     profit = price / 100.0 if price > 0 else 100.0 / abs(price)
-    return chance * profit - (1.0 - chance)
+    return chance * profit - (1.0 - chance - push)
+
+
+def _probability_push(line: float, projection: float, deviation: float) -> float:
+    if not line.is_integer():
+        return 0.0
+    return max(0.0, _normal_cdf(line + 0.5, projection, deviation) -
+               _normal_cdf(line - 0.5, projection, deviation))
 
 
 def _game_locked(status: Any, locked: Any = False) -> bool:
@@ -525,6 +540,40 @@ def _offer_is_alternate(offer: Mapping[str, Any]) -> bool:
     )
 
 
+def _blowout_quarter_discount(spread: float | None) -> float:
+    if spread is None:
+        return 0.0
+    threshold = 11.5 if spread < 0 else 12.5
+    margin = abs(spread)
+    if margin < threshold:
+        return 0.0
+    return min(0.14, 0.08 + 0.01 * (margin - threshold))
+
+
+def _out_costar_boost(player: Mapping[str, Any], target: Mapping[str, Any]) -> float:
+    """Conservative heuristic for verified OUT teammates with established star roles."""
+    count = 0
+    for teammate in target.get("out_costars", ()):
+        if not isinstance(teammate, Mapping) or teammate.get("season_history_complete") is not True:
+            continue
+        if not player.get("team_id") or str(teammate.get("team_id")) != str(player["team_id"]):
+            continue
+        if str(teammate.get("player_id") or "") == str(player.get("player_id") or ""):
+            continue
+        rows = _history_rows(teammate)
+        minutes = [_minutes_value(row) for row in rows]
+        pra = [_market_value(row.get("stats") or {}, "pra") for row in rows]
+        if (
+            len(rows) >= MIN_SEASON_GAMES
+            and all(value is not None and value > 0 for value in minutes)
+            and all(value is not None for value in pra)
+            and mean(minutes) >= CORE_MIN_MPG
+            and mean(pra) >= MIN_SEASON_PRA
+        ):
+            count += 1
+    return min(0.09, 0.03 * count)
+
+
 def best_odds_offer(
     projection: PropProjection,
     offers: Iterable[Mapping[str, Any]],
@@ -582,7 +631,7 @@ def best_odds_offer(
             continue
         if _canonical_market(projection.market) == "points":
             continue
-        if _canonical_market(projection.market) == "threes" and line != MAX_THREES_LINE:
+        if _canonical_market(projection.market) == "threes" and not MIN_THREES_LINE <= line <= MAX_THREES_LINE:
             continue
         if odds == 0:
             continue
@@ -612,7 +661,8 @@ def best_odds_offer(
             parlay_only = True
         else:
             continue
-        raw_unit_edge = calculate_raw_unit_edge(probability, odds)
+        push_probability = _probability_push(line, projected_value, projection.standard_deviation)
+        raw_unit_edge = calculate_raw_unit_edge(probability, odds, push_probability)
         selected = dict(offer)
         selected.update(
             line=line,
@@ -623,6 +673,7 @@ def best_odds_offer(
             line_edge=cushion,
             projected_value=projected_value,
             probability_over=probability,
+            probability_push=push_probability,
             raw_unit_edge=raw_unit_edge,
             parlay_only=parlay_only,
         )
@@ -645,7 +696,7 @@ def project_player_prop(
 ) -> PropProjection:
     """Project and qualify one stat from normalized player/game/odds data.
 
-    The baseline is 60% season average plus 40% latest-seven average. Missing
+    The baseline is 45% season average plus 55% latest-five average. Missing
     player stats, pace, defense, or home/away data is fail-closed.
     """
     initial_line = _number(line, "line")
@@ -660,7 +711,7 @@ def project_player_prop(
             values_and_rows.append((row, value, _minutes_value(row)))
 
     values = [entry[1] for entry in values_and_rows]
-    recent_rows = _recent_rows(history, [entry[0] for entry in values_and_rows])
+    recent_rows = _recent_rows(history, season_rows)
     recent_values = []
     recent_minutes = []
     for row in recent_rows:
@@ -672,8 +723,8 @@ def project_player_prop(
         row_minutes = _minutes_value(row)
         if row_minutes is not None:
             recent_minutes.append(row_minutes)
-    if not recent_values:
-        recent_values = values[-RECENT_GAMES:]
+    if len(recent_values) != len(recent_rows):
+        recent_values = []
     season_average = mean(values) if values else None
     recent_average = mean(recent_values) if recent_values else None
     baseline = (
@@ -720,6 +771,19 @@ def project_player_prop(
         and defense_factor is not None
     ):
         projection_value = baseline * pace_factor * home_factor * defense_factor
+    spread = _optional_number(target, "point_spread")
+    quarter_discount = (
+        _blowout_quarter_discount(spread) if _canonical_market(market) in PRIORITY_MARKETS else 0.0
+    )
+    injury_boost = (
+        _out_costar_boost(player, target) if _canonical_market(market) in PRIORITY_MARKETS else 0.0
+    )
+    # Assume one quarter of expected minutes would otherwise be played in Q4.
+    minutes_factor = 1 - quarter_discount / 4
+    if projection_value is not None:
+        projection_value *= minutes_factor * (1 + injury_boost)
+    if projected_minutes is not None:
+        projected_minutes *= minutes_factor
     deviation = stdev(values) if len(values) > 1 else 0.0
     status = _injury_status(player, target)
     game_status = target.get("game_status")
@@ -730,6 +794,8 @@ def project_player_prop(
     reasons = list(matchup_reasons)
     if not values:
         reasons.append("PLAYER_STATS_UNAVAILABLE")
+    if recent_rows and not recent_values:
+        reasons.append("RECENT_STATS_INCOMPLETE")
     if target.get("player_stats_stale") or player.get("stats_stale"):
         projection_value = None
         reasons.append("PLAYER_STATS_STALE")
@@ -778,6 +844,10 @@ def project_player_prop(
         )
     else:
         probability = 0.0
+    preliminary_push = (
+        _probability_push(initial_line, preliminary_projection, deviation)
+        if preliminary_projection is not None else 0.0
+    )
     preliminary = PropProjection(
         player=str(player.get("player") or player.get("name") or ""),
         market=_canonical_market(market),
@@ -785,7 +855,8 @@ def project_player_prop(
         projected_value=preliminary_projection,
         standard_deviation=deviation,
         probability_over=probability,
-        probability_under=1.0 - probability,
+        probability_under=1.0 - probability - preliminary_push,
+        probability_push=preliminary_push,
         sample_size=len(values),
         player_id=(
             str(player.get("player_id")) if player.get("player_id") is not None else None
@@ -811,7 +882,9 @@ def project_player_prop(
         season_pra=season_pra,
         season_three_pa_per_game=three_attempts,
         season_three_pct=three_percentage,
-        point_spread=_optional_number(target, "point_spread"),
+        point_spread=spread,
+        blowout_quarter_discount=quarter_discount,
+        injury_boost=injury_boost,
         team_total_proxy=target.get("team_total_proxy"),
         opponent_total_proxy=target.get("opponent_total_proxy"),
         league_team_total=target.get("league_team_total"),
@@ -830,6 +903,10 @@ def project_player_prop(
             if offer else _adjust_b2b_projection(preliminary, hit_rate)
         )
         probability = _probability_over(values, selected_line, projection_value) if values else 0.0
+    final_push = (
+        _probability_push(selected_line, projection_value, deviation)
+        if projection_value is not None else 0.0
+    )
     if stat_limits is not None and selected_line < stat_limits[0] and not isclose(
         selected_line, stat_limits[0], rel_tol=1e-12, abs_tol=1e-12
     ):
@@ -864,9 +941,11 @@ def project_player_prop(
             ),
             "probability_under": (
                 1.0 - _number(offer["probability_over"], "probability_over")
+                - _number(offer["probability_push"], "probability_push")
                 if offer
-                else 1.0 - probability
+                else 1.0 - probability - final_push
             ),
+            "probability_push": _number(offer["probability_push"], "probability_push") if offer else final_push,
             "edge": raw_unit_edge,
             "odds": _number(offer["odds"], "odds") if offer else None,
             "line_edge": cushion,
@@ -949,8 +1028,11 @@ def project_prop(
     recent_average = mean(values[-recent_window:])
     projected = (1 - weight) * season_average + weight * recent_average
     probability = _probability_over(values, prop_line, projected)
+    push_probability = _probability_push(
+        prop_line, projected, stdev(values) if len(values) > 1 else 0.0
+    )
     raw_edge = (
-        calculate_raw_unit_edge(probability, odds) if odds is not None else None
+        calculate_raw_unit_edge(probability, odds, push_probability) if odds is not None else None
     )
     if odds is None and implied_probability is not None:
         raw_edge = probability - _number(implied_probability, "implied_probability")
@@ -963,7 +1045,8 @@ def project_prop(
         projected_value=projected,
         standard_deviation=stdev(values) if len(values) > 1 else 0.0,
         probability_over=probability,
-        probability_under=1.0 - probability,
+        probability_under=1.0 - probability - push_probability,
+        probability_push=push_probability,
         sample_size=len(values),
         edge=raw_edge,
         odds=_number(odds, "odds") if odds is not None else None,
@@ -1068,7 +1151,10 @@ def _eligible_leg(leg: Any) -> bool:
     return (
         bool(_value(leg, "eligible", True))
         and market != "points"
-        and (market != "threes" or _optional_number(leg, "line") == MAX_THREES_LINE)
+        and (market != "threes" or (
+            (line := _optional_number(leg, "line")) is not None
+            and MIN_THREES_LINE <= line <= MAX_THREES_LINE
+        ))
         and _value(leg, "side", "over") == "over"
         and not bool(_value(leg, "locked", False))
         and not _game_locked(_value(leg, "game_status"))
@@ -1120,7 +1206,7 @@ def zero_overlap_eligible(leg: Any) -> bool:
         and minutes is not None
         and _cushion(leg) > 0
         and line is not None
-        and (market != "threes" or line == MAX_THREES_LINE)
+        and (market != "threes" or MIN_THREES_LINE <= line <= MAX_THREES_LINE)
     )
 
 

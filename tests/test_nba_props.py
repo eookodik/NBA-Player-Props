@@ -371,6 +371,42 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertEqual(len(picks), 1)
         self.assertTrue(picks[0]["parlay_only"])
 
+    def test_team_spread_and_verified_out_costar_reach_projection(self):
+        now, _, data = slate_fixture()
+        original = nba_props._project(data, now)[0]
+        teammate = {
+            **data["player_history"]["7"],
+            "player_id": "8", "player": "Teammate",
+        }
+        data["player_history"]["8"] = teammate
+        data["injury_statuses"] = [{"player_id": "8", "team_id": "1", "status": "Out"}]
+        data["matchup_context"]["game1"]["1"]["point_spread"] = -14.5
+        result = nba_props._project(data, now)[0]
+        self.assertAlmostEqual(result["blowout_quarter_discount"], 0.11)
+        self.assertAlmostEqual(result["injury_boost"], 0.03)
+        self.assertAlmostEqual(result["projected_value"], original["projected_value"] * (1 - 0.11 / 4) * 1.03)
+        data["injury_statuses"][0]["status"] = "Doubtful"
+        self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
+        data["injury_statuses"][0]["status"] = "Out"
+        teammate["season_history_complete"] = False
+        self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
+
+    def test_out_costar_boost_is_team_scoped_role_checked_and_capped(self):
+        now, _, data = slate_fixture()
+        star = data["player_history"]["7"]
+        for index in range(8, 13):
+            data["player_history"][str(index)] = {
+                **star, "player_id": str(index), "player": f"Star {index}",
+                "team_id": "2" if index == 12 else "1",
+            }
+            data["injury_statuses"].append({"player_id": str(index), "status": "Out"})
+        self.assertAlmostEqual(nba_props._project(data, now)[0]["injury_boost"], 0.09)
+        data["injury_statuses"] = [data["injury_statuses"][-1]]
+        self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
+        data["injury_statuses"] = [{"player_id": "8", "status": "Out"}]
+        data["player_history"]["8"]["season_history"] = star["season_history"][:14]
+        self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
+
     def test_provider_exception_does_not_expose_key_or_replace_report(self):
         _, day, _ = slate_fixture()
         self.report.write_text("existing report", encoding="utf-8")

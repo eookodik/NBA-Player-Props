@@ -180,6 +180,18 @@ class NbaDataTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(seen, [])
 
+    def test_spreads_require_matching_teams_and_consistent_signed_lines(self):
+        event = {"home_team": "Team A", "away_team": "Team B"}
+        odds = {"bookmakers": [{"key": "fanduel", "markets": [{
+            "key": "spreads", "outcomes": [
+                {"name": "Team A", "point": -11.5},
+                {"name": "Team B", "point": 11.5},
+            ],
+        }]}]}
+        self.assertEqual(nba_data._team_spreads(event, odds), {"Team A": -11.5, "Team B": 11.5})
+        odds["bookmakers"][0]["markets"][0]["outcomes"][1]["point"] = -11.5
+        self.assertEqual(nba_data._team_spreads(event, odds), {})
+
     def test_non_list_successful_event_response_is_an_api_failure(self):
         base = {
             "source": "odds_api",
@@ -413,8 +425,17 @@ class NbaDataTests(unittest.TestCase):
                     {"name": "Over", "description": name, "point": 5.5, "price": -135}
                     for name in ("Player 1", "Player 3")
                 ],
+            }, {
+                "key": "spreads", "outcomes": [
+                    {"name": "Team 1", "point": -12.5},
+                    {"name": "Team 2", "point": 12.5},
+                ],
             }]}],
-        }), patch.object(nba_data, "fetch_injuries", return_value={"injuries": []}), \
+        }) as fetch_odds, patch.object(nba_data, "fetch_injuries", return_value={
+            "injuries": [{"id": "1", "displayName": "Team 1", "injuries": [{
+                "athlete": {"id": "4", "displayName": "Injured Star"}, "status": "Out",
+            }]}],
+        }), \
              patch.object(nba_data, "fetch_team_roster", return_value={
                  "athletes": [{"id": "3", "displayName": "Player 3"}],
              }), \
@@ -422,7 +443,10 @@ class NbaDataTests(unittest.TestCase):
             result = nba_data.acquire_nba_data(day, api_key="unit-test-key", fetcher=fetcher)
             fetch_log.return_value = None
             incomplete = nba_data.acquire_nba_data(day, api_key="unit-test-key", fetcher=fetcher)
-        self.assertEqual(fetch_log.call_count, 4)
+        self.assertEqual(fetch_log.call_count, 6)
+        self.assertIn("spreads", fetch_odds.call_args.kwargs["markets"])
+        self.assertTrue(result["player_history"]["4"]["season_history_complete"])
+        self.assertEqual(result["injury_statuses"][0]["team_id"], "1")
         self.assertFalse(incomplete["player_history"]["1"]["season_history_complete"])
         self.assertIn("player_gamelog:1:unavailable", incomplete["errors"])
         self.assertTrue(result["player_history"]["3"]["season_history_complete"])
@@ -436,6 +460,8 @@ class NbaDataTests(unittest.TestCase):
         self.assertEqual(history[0]["stats"]["threes"], 3)
         self.assertEqual(history[0]["stats"]["assists"], 4)
         context = result["matchup_context"]["upcoming"]["1"]
+        self.assertEqual(context["point_spread"], -12.5)
+        self.assertEqual(result["matchup_context"]["upcoming"]["2"]["point_spread"], 12.5)
         self.assertTrue(context["pace_available"])
         self.assertEqual(context["defensive_allowance"]["points"], 19)
         self.assertEqual(context["defensive_allowance"]["rebounds"], 5)
