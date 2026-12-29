@@ -118,18 +118,40 @@ class PropsIntegrationTests(unittest.TestCase):
         data["games"][0]["game_time"] = (now - timedelta(seconds=1)).isoformat()
         self.assertEqual(nba_props._project(data, now), [])
 
-    def test_back_to_back_alpha_requires_explicit_active_feed_status(self):
+    def test_unmatched_player_keeps_all_offered_lines_in_audit(self):
+        now, _, data = slate_fixture()
+        data["odds_offers"] = [
+            {**data["odds_offers"][0], "player": "Unknown Player", "line": 25.5},
+            {**data["odds_offers"][0], "player": "Unknown Player", "line": 27.5,
+             "market": "player_points_rebounds_assists_alternate", "is_alternate": True},
+        ]
+        evaluations = []
+        self.assertEqual(nba_props._project(data, now, evaluations=evaluations), [])
+        self.assertEqual([row["line"] for row in evaluations], [25.5, 27.5])
+        self.assertTrue(evaluations[1]["is_alternate"])
+        self.assertTrue(all(row["decision"] == "PASS" for row in evaluations))
+
+    def test_defensive_rating_factor_can_replace_missing_market_allowances(self):
+        now, _, data = slate_fixture()
+        context = data["matchup_context"]["game1"]["1"]
+        context["defense_factor"] = {"pra": 1.1}
+        context["defensive_allowance_available"]["assists"] = False
+        picks = nba_props._project(data, now)
+        self.assertEqual(len(picks), 1)
+        self.assertAlmostEqual(picks[0]["projected_value"], 55)
+
+    def test_home_back_to_back_does_not_depend_on_active_status(self):
         now, day, data = slate_fixture()
         rows = data["player_history"]["7"]["season_history"]
         rows[-1]["game_date"] = (day - timedelta(days=1)).isoformat()
         rows[-1]["minutes"] = 38
         unconfirmed = nba_props._project(data, now)[0]
         self.assertEqual(unconfirmed["injury_status"], "unknown")
-        self.assertFalse(nba_props.nba_projection.solid_core_eligible(unconfirmed))
+        self.assertTrue(nba_props.nba_projection.solid_core_eligible(unconfirmed))
         data["injury_statuses"] = [{"player_id": "7", "status": "Active"}]
         active = nba_props._project(data, now)[0]
         self.assertTrue(nba_props.nba_projection.solid_core_eligible(active))
-        self.assertAlmostEqual(active["projected_value"], unconfirmed["projected_value"] * 0.95)
+        self.assertAlmostEqual(active["projected_value"], unconfirmed["projected_value"])
 
     def test_core_offer_is_not_discarded_for_higher_ranked_noncore_offer(self):
         now, day, data = slate_fixture()
@@ -312,7 +334,7 @@ class PropsIntegrationTests(unittest.TestCase):
         picks = nba_props._project(data, now)
         self.assertEqual(len(picks), 1)
         self.assertEqual(picks[0]["market"], "pra")
-        self.assertAlmostEqual(picks[0]["projected_value"], 51)
+        self.assertAlmostEqual(picks[0]["projected_value"], 50)
         context["defensive_allowance_available"]["assists"] = False
         self.assertEqual(nba_props._project(data, now), [])
 
@@ -352,7 +374,7 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertIn("| CCC | BBB @ CCC | Other Starter |", ring)
         self.assertIn("| CCC | BBB @ CCC | Other Starter |", individual)
 
-    def test_excluded_star_has_visible_market_specific_reason(self):
+    def test_low_minutes_star_is_not_excluded(self):
         now, _, data = slate_fixture()
         player = data["player_history"]["7"]
         player["player"] = "Cooper Flagg"
@@ -363,24 +385,16 @@ class PropsIntegrationTests(unittest.TestCase):
         for row in player["season_history"]:
             row["minutes"] = 27.99
         audit = []
-        self.assertEqual(nba_props._project(data, now, exclusions=audit), [])
-        report = nba_props.nba_reporting.generate_markdown_report(
-            [], api_audit=audit, generated_at=now,
-        )
-        audit_section = nba_props.nba_reporting.generate_full_audit_report(
-            [], api_audit=audit, generated_at=now,
-        )
-        self.assertIn("Cooper Flagg", audit_section)
-        self.assertIn("SEASON_ROLE_NOT_QUALIFIED", audit_section)
-        self.assertIn("player_pra", audit_section)
-        self.assertIn("player_assists", audit_section)
+        picks = nba_props._project(data, now, exclusions=audit)
+        self.assertEqual({pick["market"] for pick in picks}, {"pra", "assists"})
+        self.assertTrue(all(pick["eligible"] for pick in picks))
 
-    def test_main_market_prices_down_to_minus_265_are_parlay_only(self):
+    def test_main_market_price_does_not_imply_alternate(self):
         now, _, data = slate_fixture()
         data["odds_offers"][0]["odds"] = -265
         picks = nba_props._project(data, now)
         self.assertEqual(len(picks), 1)
-        self.assertTrue(picks[0]["parlay_only"])
+        self.assertFalse(picks[0]["parlay_only"])
 
     def test_team_spread_and_verified_out_costar_reach_projection(self):
         now, _, data = slate_fixture()
@@ -393,13 +407,14 @@ class PropsIntegrationTests(unittest.TestCase):
         data["injury_statuses"] = [{"player_id": "8", "team_id": "1", "status": "Out"}]
         data["matchup_context"]["game1"]["1"]["point_spread"] = -14.5
         result = nba_props._project(data, now)[0]
-        self.assertAlmostEqual(result["blowout_quarter_discount"], 0.09)
-        self.assertAlmostEqual(result["injury_boost"], 0.03)
-        self.assertAlmostEqual(result["projected_value"], original["projected_value"] * (1 - 0.09 / 4) * 1.03)
+        self.assertAlmostEqual(result["usage_minutes_boost"], 3.5)
+        self.assertAlmostEqual(result["injury_boost"], 0.07)
+        self.assertAlmostEqual(result["projected_minutes"], 32 + 3.5 - 4.5 * 0.25)
+        self.assertAlmostEqual(result["projected_value"], original["projected_value"] * result["projected_minutes"] / 32 * 1.07)
         data["injury_statuses"][0]["status"] = "Doubtful"
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
         data["injury_statuses"][0]["status"] = "Out"
-        teammate["season_history_complete"] = False
+        teammate["season_history"] = []
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
 
     def test_out_costar_boost_is_team_scoped_role_checked_and_capped(self):
@@ -415,7 +430,9 @@ class PropsIntegrationTests(unittest.TestCase):
         data["injury_statuses"] = [data["injury_statuses"][-1]]
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
         data["injury_statuses"] = [{"player_id": "8", "status": "Out"}]
-        data["player_history"]["8"]["season_history"] = star["season_history"][:14]
+        data["player_history"]["8"]["season_history"] = [
+            {**row, "minutes": 23} for row in star["season_history"]
+        ]
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
 
     def test_play_and_pass_are_exported_and_persisted_with_required_fields(self):

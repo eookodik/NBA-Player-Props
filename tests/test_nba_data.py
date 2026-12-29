@@ -113,6 +113,7 @@ class NbaDataTests(unittest.TestCase):
         self.assertEqual(derived["1"]["points"], 15)
         self.assertEqual(derived["1"]["points_for"], 19)
         self.assertEqual(derived["1"]["threes"], 2)
+        self.assertEqual(derived["1"]["three_attempts"], 6)
         self.assertIsNotNone(derived["1"]["pace"])
 
     def test_season_gamelog_excludes_dnp_and_missing_minutes(self):

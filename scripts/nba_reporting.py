@@ -274,7 +274,8 @@ def _normalise_prediction(record: Mapping[str, Any]) -> dict[str, Any]:
         "parlay_only", "point_spread", "l10_hit_rate", "l10_hits", "l10_margin",
         "win_pct", "decision", "block_code", "reason", "projected_minutes",
         "season_minutes", "days_rest", "injury_status", "primary_star",
-        "season_three_pa_per_game", "season_three_pct",
+        "season_three_pa_per_game", "season_three_pct", "season_average", "is_alternate",
+        "best_offer",
     ):
         if field in record:
             row[field] = record[field]
@@ -289,10 +290,7 @@ def _normalise_prediction(record: Mapping[str, Any]) -> dict[str, Any]:
                 record.get("probability_over", record.get("confidence")),
             )
         )
-    line_edge = record.get("line_edge", record.get("cushion"))
-    if line_edge is not None:
-        row["edge"] = _text(line_edge)
-    elif not row["edge"]:
+    if not row["edge"]:
         row["edge"] = _text(record.get("edge"))
     if not row["raw_unit_edge"]:
         raw_edge = record.get("raw_unit_edge", record.get("raw_edge"))
@@ -753,7 +751,27 @@ def _display_time(record: Mapping[str, Any]) -> tuple[datetime | None, str]:
 
 
 def _md(value: Any) -> str:
-    return _text(value).replace("|", "\\|").replace("\n", " ")
+    return _text(value).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+
+
+def _market_tag(row: Mapping[str, Any]) -> str:
+    offer = row.get("best_offer")
+    alternate = row.get("is_alternate")
+    if alternate is None and isinstance(offer, Mapping):
+        alternate = offer.get("is_alternate") or str(offer.get("market") or "").endswith("_alternate")
+    return "Alt" if alternate in (True, 1, "true", "True", "1") else "Main"
+
+
+def _pick(row: Mapping[str, Any]) -> str:
+    return (
+        f"{_display_market(row.get('market'))} {_text(row.get('side') or 'over').title()} "
+        f"{_display_value(row.get('line'))} ({_market_tag(row)}) / {_text(row.get('odds'))}"
+    )
+
+
+def _percentage(value: Any) -> str:
+    number = _numeric(value)
+    return f"{number:+.1%}" if number is not None else "Unavailable"
 
 
 def _display_value(value: Any) -> str:
@@ -854,15 +872,15 @@ def _prop_table(
             "| "
             + " | ".join(
                 (
-                    when,
+                    _md(when),
                     _md(team) or "—",
                     matchup,
                     player,
-                    f"{prop or '—'} / {_md(row.get('odds')) or '—'}",
+                    _md(_pick(row)),
                     _display_value(row.get("projection")) or "—",
                     _md(row.get("l10_hits")) or "—",
                     _model_wl(row, history),
-                    _display_value(row.get("edge")) or "—",
+                    _percentage(row.get("edge")),
                     f"{probability:.1%}" if probability is not None else "—",
                     _md(row.get("tier")) or "—",
                     _md(reason),
@@ -876,9 +894,9 @@ def _prop_table(
 def _best_line_rank(row: Mapping[str, Any]) -> tuple[float, float, float, float]:
     return (
         1.0 if _text(row.get("tier")).upper() == "TOP PRIORITY" else 0.0,
+        _numeric(row.get("edge")) or 0.0,
         _numeric(row.get("win_pct") or row.get("probability_over")) or 0.0,
         _numeric(row.get("l10_hit_rate")) or 0.0,
-        _numeric(row.get("edge")) or 0.0,
     )
 
 
@@ -895,13 +913,15 @@ def generate_full_audit_report(
         timestamp = timestamp.replace(tzinfo=NEW_YORK)
     rows = [_normalise_prediction(record) for record in _records(predictions)]
     rows.extend(_normalise_prediction(record) for record in _records(watchlist))
-    unique: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    unique: dict[tuple[str, str, str, str, str, str], dict[str, Any]] = {}
     for row in rows:
         key = (
             _key(row.get("game_id")),
             _key(row.get("player")),
             "_".join(_market_components(row.get("market"))),
             _text(row.get("line")),
+            _market_tag(row),
+            _text(row.get("odds")),
         )
         unique[key] = row
     rows = sorted(unique.values(), key=_prop_sort_key)
@@ -916,15 +936,15 @@ def generate_full_audit_report(
     for row in rows:
         probability = _numeric(row.get("win_pct") or row.get("probability_over"))
         values = (
-            _start_et(row),
+            _md(_start_et(row)),
             _text(row.get("team")) or "—",
             _text(row.get("matchup")) or "—",
             _text(row.get("player")) or "—",
             _display_market(row.get("market")) or "—",
-            _display_value(row.get("line")) or "—",
+            f"{_display_value(row.get('line'))} ({_market_tag(row)})" if _numeric(row.get("line")) is not None else "—",
             _display_value(row.get("projection")) or "—",
             _text(row.get("l10_hits")) or "—",
-            _display_value(row.get("edge")) or "—",
+            _percentage(row.get("edge")),
             f"{probability:.1%}" if probability is not None else "—",
             _text(row.get("odds")) or "—",
             _text(row.get("decision")) or "—",
@@ -994,14 +1014,14 @@ def _parlay_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
         away = _team_name(row.get("away_team"))
         home = _team_name(row.get("home_team"))
         matchup = f"{_md(away)} @ {_md(home)}" if away and home else _md(row.get("matchup")) or "—"
-        pick = f"{_display_market(row.get('market'))} {_text(row.get('side') or 'over').title()} {_display_value(row.get('line'))}"
+        pick = _pick(row).rsplit(" / ", 1)[0]
         lines.append(
             "| " + " | ".join((
                 _start_et(row),
                 _md(row.get("team")) or "—",
                 matchup,
                 _md(row.get("player")) or "—",
-                pick,
+                _md(pick),
                 _md(row.get("odds")) or "—",
             )) + " |"
         )
@@ -1176,58 +1196,10 @@ def generate_markdown_report(
                 and combined_odds is not None
                 and 160 <= combined_odds <= 420
                 and all(
-                    _market_components(row.get("market")) in {
-                        ("points", "rebounds", "assists"), ("rebounds",), ("assists",), ("threes",),
-                    }
-                    and (
-                        _market_components(row.get("market")) != ("threes",)
-                        or (
-                            (line := _numeric(row.get("line"))) is not None
-                            and 2.5 <= line <= 3.0
-                        )
-                    )
-                    for row in leg_rows
-                )
-                and all(
-                    (probability := _numeric(row.get("probability_over"))) is not None
-                    and 0.68 <= probability <= 1
-                    for row in leg_rows
-                )
-                and all(
-                    (odds := _numeric(row.get("odds"))) is not None
-                    and (
-                        -265 <= odds < -195
-                        if row.get("parlay_only")
-                        else -195 <= odds <= -115
-                    )
-                    for row in leg_rows
-                )
-                and all(
-                    (_numeric(row.get("season_minutes")) or 0) >= 28
-                    and (
-                        (
-                            (_numeric(row.get("season_three_pa_per_game")) or 0) >= 5.5
-                            and (_numeric(row.get("season_three_pct")) or 0) >= 34
-                        )
-                        if _market_components(row.get("market")) == ("threes",)
-                        else bool(row.get("primary_star"))
-                    )
-                    and (_numeric(row.get("l10_hit_rate")) or 0) >= 0.80
-                    and (_numeric(row.get("line_edge", row.get("edge"))) or 0) > 0
-                    and _key(row.get("injury_status") or "available")
-                    not in {"out", "doubtful", "questionable"}
-                    for row in leg_rows
-                )
-                and all(
-                    not row.get("parlay_only")
-                    or (
-                        (probability := _numeric(row.get("probability_over"))) is not None
-                        and probability >= 0.68
-                        and (
-                            (spread := _numeric(row.get("point_spread"))) is None
-                            or abs(spread) < 11.5
-                        )
-                    )
+                    _text(row.get("decision")).upper() == "PLAY"
+                    and _numeric(row.get("line")) is not None
+                    and _numeric(row.get("odds")) not in {None, 0}
+                    and _key(row.get("injury_status")) not in {"out", "ir", "doubtful"}
                     for row in leg_rows
                 )
             )
@@ -1262,7 +1234,7 @@ def generate_markdown_report(
     straight_plays = [
         row for row in play_candidates
         if _text(row.get("tier")).upper() == "TOP PRIORITY"
-        and (_numeric(row.get("odds")) or 0) >= -150
+        and (_numeric(row.get("odds")) or 0) >= -165
     ]
     best_straight = max(
         straight_plays,
@@ -1281,7 +1253,7 @@ def generate_markdown_report(
     if best_straight:
         row = best_straight
         probability = _numeric(row.get("win_pct") or row.get("probability_over"))
-        pick = f"{_display_market(row.get('market'))} Over {_display_value(row.get('line'))} / {_text(row.get('odds'))}"
+        pick = _pick(row)
         cells = (
             _start_et(row), _text(row.get("team")) or "—",
             _text(row.get("matchup")) or "—", _text(row.get("player")) or "—",
@@ -1292,7 +1264,8 @@ def generate_markdown_report(
         )
         lines.append("| " + " | ".join(_md(value) for value in cells) + " |")
     else:
-        lines.append("| — | — | — | No qualifying straight play | — | — | — | — | — |")
+        lines.append("")
+        lines.append("No qualifying straight play.")
 
     lines.extend([
         "",
@@ -1339,41 +1312,26 @@ def generate_markdown_report(
         ]
     else:
         watchlist_rows = [_normalise_prediction(record) for record in _records(watchlist)]
-    watchlist_by_player: dict[str, list[dict[str, Any]]] = {}
-    for row in watchlist_rows:
-        key = _key(row.get("player"))
-        if key:
-            watchlist_by_player.setdefault(key, []).append(row)
     lines.extend(["## Key Player & Market Watchlist", ""])
     lines.extend([
-        "| Start ET | Team | Matchup | Player | Market status |",
-        "|---|---|---|---|---|",
+        "| Start ET | Team | Matchup | Player | Line (Main/Alt) / Odds | Proj | L10 | Season Avg | Edge | Win % | Decision / Reason |",
+        "|---|---|---|---|---|---:|---:|---:|---:|---:|---|",
     ])
-    for player_rows in sorted(
-        watchlist_by_player.values(), key=lambda group: _prop_sort_key(group[0])
-    ):
-        player_rows.sort(key=lambda row: _display_market(row.get("market")))
-        row = player_rows[0]
-        statuses = []
-        for item in player_rows:
-            market = _display_market(item.get("market"))
-            if _text(item.get("decision")).upper() == "PLAY":
-                status = (
-                    f"{market} Over {_display_value(item.get('line'))} / "
-                    f"{_text(item.get('odds'))}"
-                )
-            elif _numeric(item.get("line")) is None:
-                status = f"{market}: No line"
-            else:
-                status = f"{market}: No qualifying play"
-            statuses.append(status)
+    for row in sorted(watchlist_rows, key=_prop_sort_key):
+        probability = _numeric(row.get("win_pct") or row.get("probability_over"))
+        pick = _pick(row) if _numeric(row.get("line")) is not None else f"{_display_market(row.get('market'))}: Not offered"
         lines.append("| " + " | ".join(_md(value) for value in (
-            _start_et(row), _text(row.get("team")) or "—",
-            _text(row.get("matchup")) or "—", _text(row.get("player")) or "—",
-            "; ".join(statuses),
+            _start_et(row), _text(row.get("team")) or "Unavailable",
+            _text(row.get("matchup")) or "Unavailable", _text(row.get("player")) or "Unavailable",
+            pick, _display_value(row.get("projection")) or "Unavailable",
+            _text(row.get("l10_hits")) or "Unavailable",
+            _display_value(row.get("season_average")) or "Unavailable",
+            _percentage(row.get("edge")),
+            f"{probability:.1%}" if probability is not None else "Unavailable",
+            f"{_text(row.get('decision')).upper()}: {_text(row.get('reason')) or 'No reason available'}",
         )) + " |")
-    if not watchlist_by_player:
-        lines.append("| — | — | — | No tracked players on slate | — |")
+    if not watchlist_rows:
+        lines.extend(["", "No tracked players on this slate."])
 
     lines.extend(["", "## Zero-Overlap Parlay Tickets", "", "### Core Parlay Ring ($5.00)", ""])
     if not accepted:

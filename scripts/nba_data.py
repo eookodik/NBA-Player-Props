@@ -837,6 +837,7 @@ _STAT_ALIASES = {
     "rebounds": {"reb", "rebounds"},
     "assists": {"ast", "assists"},
     "threes": {"3pt", "3pt_made", "3pm", "three_pointers_made", "threes"},
+    "3pt_attempted": {"3pta", "3pt_attempted", "three_point_field_goals_attempted"},
     "steals": {"stl", "steals"},
     "blocks": {"blk", "blocks"},
     "turnovers": {"to", "turnovers"},
@@ -1099,6 +1100,11 @@ _DEFENSIVE_ALIASES = {
         "opponentThreePointersMadePerGame",
         "opp3pm",
     },
+    "three_attempts": {
+        "avg3ptAttemptsAgainst",
+        "opponentThreePointAttemptsPerGame",
+        "opp3pa",
+    },
 }
 
 
@@ -1185,6 +1191,7 @@ def _boxscore_team_game_metrics(
             "rebounds": allowed["rebounds"] if "rebounds" in allowed else None,
             "assists": allowed["assists"] if "assists" in allowed else None,
             "threes": allowed["threes"] if "threes" in allowed else None,
+            "three_attempts": allowed.get("3pt_attempted"),
         }
     return metrics
 
@@ -1701,6 +1708,16 @@ def acquire_nba_data(
             sum(values) / len(values) if coverage["available"] else None
         )
 
+    team_drtg = {
+        team_id: 100 * defense["points"] / team_paces[team_id]
+        for team_id, defense in team_defense.items()
+        if defense.get("points") is not None and team_paces.get(team_id, 0) > 0
+    }
+    league_drtg = (
+        sum(team_drtg.values()) / len(team_drtg)
+        if len(team_drtg) >= minimum_league_coverage else None
+    )
+
     matchup_context: dict[str, dict[str, dict[str, Any]]] = {}
     for game in games:
         game_id = game.get("game_id")
@@ -1718,6 +1735,12 @@ def acquire_nba_data(
                 category: allowance.get(category)
                 for category in _DEFENSIVE_ALIASES
             }
+            # Attempts allowed capture the opportunity for made-three props.
+            if (
+                allowed.get("three_attempts") is not None
+                and league_defensive_allowance.get("three_attempts") is not None
+            ):
+                allowed["threes"] = allowed["three_attempts"]
             market_allowance = {
                 "player_points": allowed["points"],
                 "player_rebounds": allowed["rebounds"],
@@ -1728,21 +1751,33 @@ def acquire_nba_data(
                 "player_assists_alternate": allowed["assists"],
                 "player_threes_alternate": allowed["threes"],
             }
+            league_allowed = dict(league_defensive_allowance)
+            if allowed.get("three_attempts") is not None and league_allowed.get("three_attempts") is not None:
+                league_allowed["threes"] = league_allowed["three_attempts"]
             league_market_allowance = {
                 "player_points": league_defensive_allowance["points"],
                 "player_rebounds": league_defensive_allowance["rebounds"],
                 "player_assists": league_defensive_allowance["assists"],
-                "player_threes": league_defensive_allowance["threes"],
+                "player_threes": league_allowed["threes"],
                 "player_points_alternate": league_defensive_allowance["points"],
                 "player_rebounds_alternate": league_defensive_allowance["rebounds"],
                 "player_assists_alternate": league_defensive_allowance["assists"],
-                "player_threes_alternate": league_defensive_allowance["threes"],
+                "player_threes_alternate": league_allowed["threes"],
             }
             pace_available = team_id in team_paces and opponent_id in team_paces
             defense_available = {
                 category: allowed[category] is not None
-                and league_defensive_allowance[category] is not None
+                and league_allowed[category] is not None
                 for category in _DEFENSIVE_ALIASES
+            }
+            drtg_factor = (
+                team_drtg[opponent_id] / league_drtg
+                if opponent_id in team_drtg and league_drtg else None
+            )
+            defense_factors = {
+                category: drtg_factor
+                for category in ("points", "rebounds", "assists", "pra")
+                if drtg_factor is not None
             }
             matchup_context[game_id][str(team_id)] = {
                 "game_id": game_id,
@@ -1753,7 +1788,8 @@ def acquire_nba_data(
                 "team_pace": team_paces.get(team_id),
                 "opponent_pace": team_paces.get(opponent_id),
                 "defensive_allowance": allowed,
-                "league_defensive_allowance": dict(league_defensive_allowance),
+                "league_defensive_allowance": league_allowed,
+                "defense_factor": defense_factors,
                 "market_defensive_allowance": market_allowance,
                 "market_league_defensive_allowance": league_market_allowance,
                 "pace_available": pace_available,
