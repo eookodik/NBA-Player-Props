@@ -147,6 +147,7 @@ class PropsIntegrationTests(unittest.TestCase):
         rows[-1]["minutes"] = 38
         unconfirmed = nba_props._project(data, now)[0]
         self.assertEqual(unconfirmed["injury_status"], "unknown")
+        self.assertIn("Home B2B", unconfirmed["reason"])
         self.assertTrue(nba_props.nba_projection.solid_core_eligible(unconfirmed))
         data["injury_statuses"] = [{"player_id": "7", "status": "Active"}]
         active = nba_props._project(data, now)[0]
@@ -344,7 +345,7 @@ class PropsIntegrationTests(unittest.TestCase):
         for row in player["season_history"]:
             row["minutes"] = 28
             row["stats"] = {"points": 13, "rebounds": 7, "assists": 5}
-        data["odds_offers"][0].update(line=20.5, odds=-195)
+        data["odds_offers"][0].update(line=20.5, odds=-165)
 
         other = {
             **player, "player_id": "8", "player": "Other Starter", "team_id": "3",
@@ -378,9 +379,9 @@ class PropsIntegrationTests(unittest.TestCase):
         now, _, data = slate_fixture()
         player = data["player_history"]["7"]
         player["player"] = "Cooper Flagg"
-        data["odds_offers"][0].update(player="Cooper Flagg", odds=-196)
+        data["odds_offers"][0].update(player="Cooper Flagg", odds=-165)
         data["odds_offers"].append({
-            **data["odds_offers"][0], "market": "player_assists", "line": 3.5, "odds": -195,
+            **data["odds_offers"][0], "market": "player_assists", "line": 3.5, "odds": -160,
         })
         for row in player["season_history"]:
             row["minutes"] = 27.99
@@ -392,9 +393,14 @@ class PropsIntegrationTests(unittest.TestCase):
     def test_main_market_price_does_not_imply_alternate(self):
         now, _, data = slate_fixture()
         data["odds_offers"][0]["odds"] = -265
+        self.assertEqual(nba_props._project(data, now), [])
+        data["odds_offers"][0].update(
+            market="player_points_rebounds_assists_alternate", is_alternate=True,
+        )
         picks = nba_props._project(data, now)
         self.assertEqual(len(picks), 1)
-        self.assertFalse(picks[0]["parlay_only"])
+        self.assertTrue(picks[0]["parlay_only"])
+        self.assertEqual(picks[0]["tier"], "PARLAY_ONLY")
 
     def test_team_spread_and_verified_out_costar_reach_projection(self):
         now, _, data = slate_fixture()
@@ -533,16 +539,31 @@ class PropsIntegrationTests(unittest.TestCase):
         now, _, data = slate_fixture()
         player = data["player_history"]["7"]
         player["player"] = "Jayson Tatum"
-        watchlist = nba_props._watchlist_rows(data, [], [], now)
-        row = next(
-            entry for entry in watchlist
-            if entry["player"] == "Jayson Tatum" and entry["market"] == "pra"
-        )
-        self.assertEqual(row["decision"], "PASS")
-        self.assertEqual(row["block_code"], "MARKET_LINE_UNAVAILABLE")
-        self.assertEqual(row["team"], "AAA")
-        self.assertEqual(row["matchup"], "BBB @ AAA")
-        self.assertIsNotNone(row["projection"])
+        data["games"][0]["home_team"]["abbreviation"] = "BOS"
+        player["team"] = "BOS"
+        offer = data["odds_offers"][0]
+        offer.update(player="Jayson Tatum", bookmaker="draftkings", odds=-110)
+        evaluation = {
+            **nba_props._evaluation_record(
+                offer, data["games"][0], "pra", player=player,
+                projection=nba_props.nba_projection.project_player_prop(
+                    player, "pra", player["season_history"],
+                    {**data["matchup_context"]["game1"]["1"], "game_id": "game1",
+                     "game_status": "STATUS_SCHEDULED", "game_date": data["target_date"],
+                     "is_home": True, "days_rest": 1, "opponent_days_rest": 0,
+                     "league_pace": 100},
+                    line=30.5, odds_offers=[offer],
+                ),
+                decision="PLAY",
+            ),
+        }
+        farther_price = {**evaluation, "line": 31.5, "odds": -125}
+        watchlist = nba_props._watchlist_rows(data, [farther_price, evaluation], now)
+        self.assertEqual(len(watchlist), 1)
+        self.assertEqual(watchlist[0]["team"], "BOS")
+        self.assertEqual(watchlist[0]["bookmaker"], "draftkings")
+        self.assertEqual(watchlist[0]["odds"], -110.0)
+        self.assertIn("vs Opp Road B2B", watchlist[0]["reason"])
 
     def test_provider_exception_does_not_expose_key_or_replace_report(self):
         _, day, _ = slate_fixture()

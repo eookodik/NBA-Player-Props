@@ -55,7 +55,8 @@ class ReportingTests(unittest.TestCase):
         passing = self._prediction(
             "game", "Jamal Murray", "threes", line=2.5,
             game_time="2026-12-20T19:00:00-05:00",
-            odds=-156, decision="PASS", tier="", is_alternate=True,
+            team="DEN", odds=-156, decision="PASS", tier="", bookmaker="fanduel",
+            is_alternate=False,
             projection=2.9, season_average=3.1, l10_hits="6/10",
             edge=-0.04, win_pct=0.57, reason="Edge below threshold.",
         )
@@ -65,7 +66,8 @@ class ReportingTests(unittest.TestCase):
         )[0]
         self.assertNotIn("Jamal Murray", actionable)
         watch = report.split("## Key Player & Market Watchlist")[1].split("## Zero-Overlap")[0]
-        self.assertIn("Over 2.5 (Alt) / -156", watch)
+        self.assertIn("Made Threes Over 2.5 (Main) / -156", watch)
+        self.assertIn("| FanDuel |", watch)
         self.assertIn("2.9 | 6/10 | 3.1 | -4.0% | 57.0% | PASS: Edge below threshold.", watch)
         self.assertNotIn("No qualifying play", watch)
 
@@ -160,6 +162,14 @@ class ReportingTests(unittest.TestCase):
                 "rebounds",
                 line=10.5,
                 game_time="2026-12-20T19:00:00-05:00",
+                tier="TOP PRIORITY",
+            ),
+            self._prediction(
+                "middle",
+                "Strong",
+                "rebounds",
+                line=4.5,
+                game_time="2026-12-20T19:30:00-05:00",
                 tier="STRONG LEAN",
             ),
             self._prediction(
@@ -199,7 +209,8 @@ class ReportingTests(unittest.TestCase):
         watchlist_start = report.index("## Key Player & Market Watchlist")
         plays = report[section_start:watchlist_start]
         self.assertLess(plays.index("First"), plays.index("Second"))
-        self.assertIn("STRONG LEAN", plays)
+        self.assertNotIn("Strong", plays)
+        self.assertNotIn("STRONG LEAN", plays)
         self.assertIn("TOP PRIORITY", plays)
         self.assertIn("## Zero-Overlap Parlay Tickets", report)
         self.assertNotIn("secret-value", report)
@@ -242,7 +253,7 @@ class ReportingTests(unittest.TestCase):
         tickets = report.split("## Zero-Overlap Parlay Tickets")[1]
         self.assertEqual(tickets.count("Unavailable:"), 1)
         self.assertLess(individual.index("| AAA | BBB @ AAA | Next |"), individual.index("| AAA | BBB @ AAA | Best |"))
-        self.assertIn("| Parlay Only |", individual)
+        self.assertNotIn("| Parlay Only |", individual)
         self.assertIn("| Win % |", report)
 
     def test_matchups_and_chronological_ticket_order(self):
@@ -347,7 +358,7 @@ class ReportingTests(unittest.TestCase):
         first_line = self._prediction(
             "game", "Same Player", "pra", line=29.5,
             game_time="2026-12-20T19:00:00-05:00",
-            odds=-140, decision="PLAY", tier="STRONG LEAN",
+            odds=-140, decision="PLAY", tier="TOP PRIORITY",
             reason="Best offered edge.",
         )
         alternate = dict(first_line, line=30.5, odds=-130, win_pct=0.65)
@@ -380,6 +391,63 @@ class ReportingTests(unittest.TestCase):
         self.assertIn("30.5", audit)
         self.assertIn("| PASS |", audit)
 
+    def test_actionable_and_watchlist_tables_enforce_straight_and_main_line_gates(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        straight = self._prediction(
+            "game", "Priority", "rebounds", line=5.5,
+            game_time="2026-12-20T19:00:00-05:00",
+            tier="TOP PRIORITY", odds=-165,
+        )
+        too_juiced = dict(straight, player="Too Juiced", odds=-166)
+        lower_tier = dict(straight, player="Lower Tier", tier="STRONG LEAN")
+        watch_valid = self._prediction(
+            "watch-game", "Jamal Murray", "threes", line=2.5,
+            game_time="2026-12-20T19:00:00-05:00",
+            team="DEN", odds=-110, bookmaker="draftkings", is_alternate=False,
+            decision="PASS", tier="",
+        )
+        watch_farther = dict(watch_valid, line=3.5, odds=-125)
+        watch_wrong_team = dict(watch_valid, player="Duncan Robinson", team="DEN")
+        watch_ladder = dict(watch_valid, player="Jayson Tatum", team="BOS", odds=5000)
+        watch_alt = dict(watch_valid, player="Austin Reaves", team="LAL", is_alternate=True)
+        report = generate_markdown_report(
+            [straight, too_juiced, lower_tier],
+            watchlist=[watch_valid, watch_farther, watch_wrong_team, watch_ladder, watch_alt],
+            generated_at=generated,
+        )
+        actionable = report.split("## Actionable Individual NBA Prop Plays")[1].split(
+            "## Key Player & Market Watchlist"
+        )[0]
+        watch = report.split("## Key Player & Market Watchlist")[1].split(
+            "## Zero-Overlap"
+        )[0]
+        self.assertIn("Priority", actionable)
+        self.assertNotIn("Too Juiced", actionable)
+        self.assertNotIn("Lower Tier", actionable)
+        self.assertIn("Jamal Murray", watch)
+        self.assertIn("Over 2.5 (Main) / -110", watch)
+        self.assertNotIn("Over 3.5 (Main) / -125", watch)
+        self.assertNotIn("Duncan Robinson", watch)
+        self.assertNotIn("Jayson Tatum", watch)
+        self.assertNotIn("Austin Reaves", watch)
+
+    def test_empty_actionable_table_has_only_the_required_no_play_line(self):
+        report = generate_markdown_report(
+            [self._prediction(
+                "game", "Strong", "rebounds", line=5.5,
+                game_time="2026-12-20T19:00:00-05:00", tier="STRONG LEAN",
+            )],
+            generated_at=datetime.fromisoformat("2026-12-19T18:00:00-05:00"),
+        )
+        actionable = report.split("## Actionable Individual NBA Prop Plays")[1].split(
+            "## Key Player & Market Watchlist"
+        )[0]
+        self.assertEqual(
+            actionable.count("No TOP PRIORITY straight plays qualify on today's slate."),
+            1,
+        )
+        self.assertNotIn("| Start ET |", actionable)
+
     def test_core_ring_renders_two_or_three_qualified_unique_players(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
         common = {
@@ -387,6 +455,7 @@ class ReportingTests(unittest.TestCase):
             "line_edge": 5, "probability_over": 0.7, "projected_minutes": 34,
             "season_minutes": 34, "points_floor": 20, "rebounds_floor": 5,
             "assists_floor": 4, "odds": -185, "primary_star": True,
+            "tier": "PARLAY_ONLY", "parlay_only": True, "is_alternate": True,
         }
         core = [
             self._prediction(
@@ -415,6 +484,7 @@ class ReportingTests(unittest.TestCase):
             "season_minutes": 34, "points_floor": 20, "rebounds_floor": 5,
             "assists_floor": 4, "l10_hit_rate": 0.9, "days_rest": 1,
             "odds": -185, "primary_star": True,
+            "tier": "PARLAY_ONLY", "parlay_only": True, "is_alternate": True,
         }
         core = [
             self._prediction(
@@ -433,7 +503,7 @@ class ReportingTests(unittest.TestCase):
     def test_pra_price_and_expanded_ring_window_are_rendered(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
         pra = self._prediction(
-            "pra", "Starter", "pra", line=20.5, odds=-195,
+            "pra", "Starter", "pra", line=20.5, odds=-160,
             season_minutes=28, team="AAA", game_time="2026-12-20T19:00:00-05:00",
         )
         assists = self._prediction(
@@ -449,10 +519,10 @@ class ReportingTests(unittest.TestCase):
         individual = report.split("## Actionable Individual NBA Prop Plays")[1].split(
             "## Key Player & Market Watchlist"
         )[0]
-        self.assertIn("Combined odds: +163", ring)
+        self.assertIn("Combined odds: +183", ring)
         self.assertIn("| AAA | BBB @ AAA | Starter |", ring)
         self.assertIn("| AAA | BBB @ AAA | Starter |", individual)
-        self.assertIn("Too Expensive", individual)
+        self.assertNotIn("Too Expensive", individual)
 
 
 if __name__ == "__main__":

@@ -162,7 +162,8 @@ class NbaDataTests(unittest.TestCase):
         )
         odds_query = parse_qs(urlsplit(seen[1]).query)
         self.assertEqual(odds, {})
-        self.assertEqual(odds_query["bookmakers"], ["fanduel"])
+        self.assertEqual(odds_query["regions"], ["us"])
+        self.assertEqual(odds_query["bookmakers"], ["fanduel,draftkings"])
         self.assertEqual(odds_query["oddsFormat"], ["american"])
         self.assertEqual(
             odds_query["markets"][0],
@@ -192,6 +193,25 @@ class NbaDataTests(unittest.TestCase):
         self.assertEqual(nba_data._team_spreads(event, odds), {"Team A": -11.5, "Team B": 11.5})
         odds["bookmakers"][0]["markets"][0]["outcomes"][1]["point"] = -11.5
         self.assertEqual(nba_data._team_spreads(event, odds), {})
+
+    def test_only_fanduel_and_draftkings_outcomes_are_normalized(self):
+        payload = {
+            "bookmakers": [
+                {
+                    "key": bookmaker,
+                    "markets": [{
+                        "key": "player_points",
+                        "outcomes": [{
+                            "name": "Over", "description": "Fixture Player",
+                            "point": 20.5, "price": -115,
+                        }],
+                    }],
+                }
+                for bookmaker in ("fanduel", "draftkings", "offshore")
+            ],
+        }
+        offers = nba_data._normalize_odds_offers("event", payload)
+        self.assertEqual({row["bookmaker"] for row in offers}, {"fanduel", "draftkings"})
 
     def test_non_list_successful_event_response_is_an_api_failure(self):
         base = {
@@ -472,6 +492,7 @@ class NbaDataTests(unittest.TestCase):
         self.assertEqual(result["season_schedule_status"], "partial")
         self.assertEqual(result["season_boxscores_status"], "partial")
         self.assertEqual(result["team_stats"]["1"]["sample_size"], 1)
+        self.assertEqual(result["team_rest_days"], {"1": 9, "2": 9})
 
 
 if __name__ == "__main__":

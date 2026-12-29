@@ -92,6 +92,14 @@ _COMPOSITE_MARKETS = {
     "points_assists": ("points", "assists"),
     "rebounds_assists": ("rebounds", "assists"),
 }
+WATCHLIST_TEAMS = {
+    "jamal murray": "DEN",
+    "duncan robinson": "DET",
+    "cooper flagg": "DAL",
+    "lamelo ball": "CHA",
+    "austin reaves": "LAL",
+    "jayson tatum": "BOS",
+}
 _TEAM_ABBREVIATIONS = {"GS": "GSW", "NO": "NOP", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
 _STARTED_STATUSES = {
     "in_progress",
@@ -1223,8 +1231,14 @@ def generate_markdown_report(
         and _numeric(row.get("odds")) not in {None, 0}
         and _numeric(row.get("line")) is not None
     ]
+    individual_candidates = [
+        row for row in play_candidates
+        if _text(row.get("tier")).upper() == "TOP PRIORITY"
+        and (_numeric(row.get("odds")) or 0) >= -165
+        and not bool(row.get("parlay_only"))
+    ]
     best_by_player: dict[str, dict[str, Any]] = {}
-    for row in play_candidates:
+    for row in individual_candidates:
         player = _key(row.get("player"))
         if player and (
             player not in best_by_player
@@ -1237,6 +1251,7 @@ def generate_markdown_report(
         row for row in play_candidates
         if _text(row.get("tier")).upper() == "TOP PRIORITY"
         and (_numeric(row.get("odds")) or 0) >= -165
+        and not bool(row.get("parlay_only"))
     ]
     best_straight = max(
         straight_plays,
@@ -1279,8 +1294,7 @@ def generate_markdown_report(
     if individual_plays:
         lines.extend(_prop_table(individual_plays, grading_rows))
     else:
-        lines.extend(_prop_table([]))
-        lines.extend(["", "No qualifying plays available."])
+        lines.append("No TOP PRIORITY straight plays qualify on today's slate.")
     lines.append("")
 
     if watchlist is None:
@@ -1293,39 +1307,57 @@ def generate_markdown_report(
             ("jayson tatum", ("points", "rebounds", "assists")),
             ("jayson tatum", ("threes",)),
         }
-        watchlist_keys = set(static_watchlist)
-        for row in grading_rows:
-            name = _key(row.get("player"))
-            components = _market_components(row.get("market"))
-            matching = [
-                item for item in grading_rows
-                if _key(item.get("player")) == name
-                and _market_components(item.get("market")) == components
-                and _text(item.get("result")).upper() in {"WIN", "LOSS"}
-            ]
-            wins_for_combo = sum(
-                _text(item.get("result")).upper() == "WIN" for item in matching
-            )
-            if len(matching) >= 4 and wins_for_combo / len(matching) >= 0.70:
-                watchlist_keys.add((name, components))
         watchlist_rows = [
             row for row in rows
-            if (_key(row.get("player")), _market_components(row.get("market"))) in watchlist_keys
+            if (_key(row.get("player")), _market_components(row.get("market"))) in static_watchlist
         ]
     else:
         watchlist_rows = [_normalise_prediction(record) for record in _records(watchlist)]
+    watchlist_rows = [
+        row for row in watchlist_rows
+        if (
+            _key(row.get("player")) in WATCHLIST_TEAMS
+            and _text(row.get("team")).upper() == WATCHLIST_TEAMS[_key(row.get("player"))]
+            and _text(row.get("decision")).upper() in {"PLAY", "PASS"}
+            and not bool(row.get("is_alternate"))
+            and _text(row.get("bookmaker")).casefold() in {"fanduel", "draftkings"}
+            and (_numeric(row.get("odds")) is not None)
+            and (_numeric(row.get("odds")) != 0)
+            and -165 <= (_numeric(row.get("odds")) or 0) <= 140
+            and _numeric(row.get("line")) is not None
+            and not _is_started(row, timestamp)
+        )
+    ]
+    closest_watchlist: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in watchlist_rows:
+        key = (
+            _key(row.get("game_id")),
+            _key(row.get("player")),
+            "_".join(_market_components(row.get("market"))),
+        )
+        current = closest_watchlist.get(key)
+        if current is None or abs((_numeric(row.get("odds")) or 0) + 110) < abs(
+            (_numeric(current.get("odds")) or 0) + 110
+        ):
+            closest_watchlist[key] = row
+    watchlist_rows = list(closest_watchlist.values())
     lines.extend(["## Key Player & Market Watchlist", ""])
     lines.extend([
-        "| Start ET | Team | Matchup | Player | Line (Main/Alt) / Odds | Proj | L10 | Season Avg | Edge | Win % | Decision / Reason |",
-        "|---|---|---|---|---|---:|---:|---:|---:|---:|---|",
+        "| Start ET | Team | Matchup | Player | Main Line / Odds | Book | Proj | L10 | Season Avg | Edge | Win % | Decision / Reason |",
+        "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---|",
     ])
     for row in sorted(watchlist_rows, key=_prop_sort_key):
         probability = _numeric(row.get("win_pct") or row.get("probability_over"))
         pick = _pick(row) if _numeric(row.get("line")) is not None else f"{_display_market(row.get('market'))}: Not offered"
+        bookmaker = {
+            "fanduel": "FanDuel",
+            "draftkings": "DraftKings",
+        }[_text(row.get("bookmaker")).casefold()]
         lines.append("| " + " | ".join(_md(value) for value in (
             _start_et(row), _text(row.get("team")) or "Unavailable",
             _text(row.get("matchup")) or "Unavailable", _text(row.get("player")) or "Unavailable",
-            pick, _display_value(row.get("projection")) or "Unavailable",
+            pick, bookmaker,
+            _display_value(row.get("projection")) or "Unavailable",
             _text(row.get("l10_hits")) or "Unavailable",
             _display_value(row.get("season_average")) or "Unavailable",
             _percentage(row.get("edge")),
