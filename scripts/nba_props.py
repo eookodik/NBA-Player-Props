@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import sys
 import unicodedata
@@ -20,8 +21,10 @@ import nba_reporting
 
 
 ROOT = Path(__file__).resolve().parent.parent
-LOG_PATH = ROOT / "data" / "daily_props_log.csv"
+LOG_PATH = ROOT / "results" / "history_log.csv"
+LEGACY_LOG_PATH = ROOT / "data" / "daily_props_log.csv"
 REPORT_PATH = ROOT / "results" / "README.md"
+DAILY_SLATE_PATH = ROOT / "results" / "daily_slate.json"
 EASTERN = ZoneInfo("America/New_York")
 MARKETS = {
     "player_points": "player_points",
@@ -65,9 +68,12 @@ def _upcoming(game: Mapping[str, Any], now: datetime) -> bool:
 
 
 def _read_log() -> list[dict[str, str]]:
-    if not LOG_PATH.exists():
+    path = LOG_PATH if LOG_PATH.exists() else LEGACY_LOG_PATH
+    if path == LEGACY_LOG_PATH and LOG_PATH != ROOT / "results" / "history_log.csv":
         return []
-    with LOG_PATH.open(newline="", encoding="utf-8") as handle:
+    if not path.exists():
+        return []
+    with path.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         required = {"game_id", "game_date", "player", "market", "result"}
         if (
@@ -78,6 +84,9 @@ def _read_log() -> list[dict[str, str]]:
         ):
             raise PipelineError("Invalid prediction log header")
         rows = list(reader)
+    if path == LEGACY_LOG_PATH:
+        for row in rows:
+            row["decision"] = "PLAY"
     if any(None in row or not row.get("game_id") or not row.get("player") or not row.get("market") for row in rows):
         raise PipelineError("Invalid prediction log row")
     return rows
@@ -174,9 +183,260 @@ def _safe_audit(audit: Any, secret: str) -> list[dict[str, Any]]:
     return safe
 
 
+def _evaluation_record(
+    offer: Mapping[str, Any],
+    game: Mapping[str, Any],
+    market: str,
+    *,
+    player: Mapping[str, Any] | None = None,
+    projection: Any = None,
+    decision: str = "PASS",
+    block_code: str = "",
+) -> dict[str, Any]:
+    item = asdict(projection) if projection is not None else {}
+    teams = [game.get("home_team") or {}, game.get("away_team") or {}]
+    player_team_id = str((player or {}).get("team_id") or "")
+    team = next(
+        (candidate for candidate in teams if str(candidate.get("team_id") or "") == player_team_id),
+        {},
+    )
+    away = game.get("away_team") or {}
+    home = game.get("home_team") or {}
+    away_label = away.get("abbreviation") or away.get("name")
+    home_label = home.get("abbreviation") or home.get("name")
+    matchup = f"{away_label} @ {home_label}" if away_label and home_label else ""
+    tip = _instant(game.get("game_time") or offer.get("commence_time"))
+    reasons = list(item.get("reasons") or ())
+    status = item.get("injury_status")
+    if status == "questionable":
+        reasons.append("QUESTIONABLE_STATUS")
+    reason_text = {
+        "INJURY_OUT": "Player is listed Out or Doubtful on the live ESPN injury feed.",
+        "INJURY_FEED_UNAVAILABLE": "Live injury status could not be verified.",
+        "L10_HISTORY_UNAVAILABLE": "Fewer than 10 complete recent games are available.",
+        "L10_HIT_RATE_BELOW_70_OR_MARGIN_NONPOSITIVE": "L10 hit rate is below 70% or average margin over the line is not positive.",
+        "L10_HIT_RATE_BELOW_60_WITH_OUT_USAGE_SPIKE": "L10 hit rate is below 60% despite a verified high-usage teammate absence.",
+        "BLOCKED_BLOWOUT_BENCH": "The 4th-quarter blowout discount leaves insufficient edge.",
+        "PROJECTED_MINUTES_BELOW_ROLE_FLOOR": "Projected minutes are below the market-specific role floor.",
+        "SEASON_ROLE_NOT_QUALIFIED": "Season role does not meet the established minutes and production requirements.",
+        "ODDS_UNAVAILABLE": "No qualifying price and projection edge were available.",
+        "QUESTIONABLE_STATUS": "Questionable status; verify active before tip-off.",
+    }
+    reason = "; ".join(
+        dict.fromkeys(reason_text.get(code, code.replace("_", " ").capitalize()) for code in reasons)
+    )
+    if not block_code:
+        priority = (
+            "INJURY_OUT", "BLOCKED_BLOWOUT_BENCH", "L10_HISTORY_UNAVAILABLE",
+            "L10_HIT_RATE_BELOW_70_OR_MARGIN_NONPOSITIVE",
+            "L10_HIT_RATE_BELOW_60_WITH_OUT_USAGE_SPIKE",
+            "PROJECTED_MINUTES_BELOW_ROLE_FLOOR", "SEASON_ROLE_NOT_QUALIFIED",
+            "ODDS_UNAVAILABLE", "QUESTIONABLE_STATUS",
+        )
+        block_code = next((code for code in priority if code in reasons), next(iter(reasons), ""))
+    item.update(
+        game_id=str(game.get("game_id") or offer.get("game_id") or ""),
+        date=game.get("game_date"),
+        game_date=game.get("game_date"),
+        game_time=game.get("game_time") or offer.get("commence_time"),
+        start_et=tip.astimezone(EASTERN).strftime("%-I:%M %p ET") if tip else "",
+        team=team.get("abbreviation") or team.get("name") or (player or {}).get("team"),
+        team_id=player_team_id or None,
+        opponent=next(
+            (candidate.get("abbreviation") or candidate.get("name") for candidate in teams
+             if candidate is not team),
+            None,
+        ),
+        matchup=matchup,
+        home_team=home,
+        away_team=away,
+        player=(player or {}).get("player") or offer.get("player"),
+        player_id=(player or {}).get("player_id") or offer.get("player_id"),
+        market=market,
+        line=item.get("line", offer.get("line")),
+        odds=item.get("odds", offer.get("odds")),
+        projection=item.get("projected_value"),
+        edge=item.get("line_edge"),
+        win_pct=item.get("probability_over"),
+        l10_hits=item.get("l10_hits"),
+        l10_hit_rate=item.get("l10_hit_rate"),
+        l10_margin=item.get("l10_margin"),
+        tier=item.get("tier"),
+        decision=decision,
+        block_code=block_code,
+        reason=reason or (
+            "Qualified by projection and L10 gates."
+            if decision == "PLAY"
+            else reason_text.get(block_code, block_code)
+        ),
+        eligible=decision == "PLAY",
+        status=game.get("status"),
+    )
+    return item
+
+
+def _market_key(value: Any) -> str:
+    components = nba_reporting._market_components(value)
+    return "pra" if components == ("points", "rebounds", "assists") else "_".join(components)
+
+
+def _watchlist_rows(
+    data: Mapping[str, Any],
+    evaluations: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    records_by_market: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
+    for row in history:
+        if str(row.get("result") or "").upper() in {"WIN", "LOSS"}:
+            records_by_market[
+                (_name(row.get("player")), _market_key(row.get("market")))
+            ].append(row)
+    tracked: dict[str, set[str]] = {
+        _name(player): set(markets)
+        for player, markets in nba_data.WATCHLIST_MARKETS.items()
+    }
+    for (player, market), graded in records_by_market.items():
+        wins = sum(str(row.get("result") or "").upper() == "WIN" for row in graded)
+        if len(graded) >= 4 and wins / len(graded) >= 0.70:
+            tracked.setdefault(player, set()).add(market)
+
+    by_current_market = {
+        (_name(row.get("player")), _market_key(row.get("market"))): row
+        for row in evaluations
+    }
+    current_games = [
+        game for game in data.get("games", [])
+        if isinstance(game, Mapping) and _upcoming(game, now)
+    ]
+    output: list[dict[str, Any]] = []
+    for player in (data.get("player_history") or {}).values():
+        if not isinstance(player, Mapping) or not player.get("team_id"):
+            continue
+        player_key = _name(player.get("player"))
+        for market in tracked.get(player_key, ()):
+            history_rows = player.get("season_history") or []
+            for game in current_games:
+                teams = [game.get("home_team") or {}, game.get("away_team") or {}]
+                team = next(
+                    (item for item in teams
+                     if str(item.get("team_id") or "") == str(player.get("team_id"))),
+                    None,
+                )
+                if team is None:
+                    continue
+                existing = by_current_market.get((player_key, market))
+                if existing is not None:
+                    output.append(existing)
+                    continue
+                away, home = game.get("away_team") or {}, game.get("home_team") or {}
+                matchup = (
+                    f"{away.get('abbreviation') or away.get('name')} @ "
+                    f"{home.get('abbreviation') or home.get('name')}"
+                )
+                category = market
+                source_category = {
+                    "pra": "player_pra",
+                    "points": "player_points",
+                    "threes": "player_threes",
+                    "rebounds": "player_rebounds",
+                    "assists": "player_assists",
+                }.get(category)
+                projection_value = None
+                if (
+                    source_category
+                    and player.get("season_history_complete") is True
+                    and isinstance((context := (data.get("matchup_context") or {}).get(
+                        str(game.get("game_id")), {}
+                    )), Mapping)
+                ):
+                    context = context.get(str(player["team_id"]), {})
+                    if isinstance(context, Mapping):
+                        allowances = context.get("defensive_allowance")
+                        league_allowances = context.get("league_defensive_allowance")
+                        availability = context.get("defensive_allowance_available")
+                        component = category if category != "pra" else "pra"
+                        if category == "pra" and isinstance(allowances, Mapping) and isinstance(league_allowances, Mapping):
+                            components = ("points", "rebounds", "assists")
+                            allowances = {
+                                **allowances, "pra": sum(allowances.get(key, 0) for key in components)
+                            }
+                            league_allowances = {
+                                **league_allowances,
+                                "pra": sum(league_allowances.get(key, 0) for key in components),
+                            }
+                            if isinstance(availability, Mapping):
+                                availability = {**availability, "pra": all(availability.get(key) for key in components)}
+                        target = {
+                            **context,
+                            "game_id": game.get("game_id"),
+                            "game_status": game.get("status"),
+                            "game_date": game.get("game_date"),
+                            "team_id": player.get("team_id"),
+                            "injury_statuses": data.get("injury_statuses"),
+                            "league_pace": data.get("league_pace"),
+                            "defensive_allowance_available": availability,
+                            "defensive_allowance": (
+                                allowances.get(component) if isinstance(allowances, Mapping) else None
+                            ),
+                            "league_defensive_allowance": (
+                                league_allowances.get(component)
+                                if isinstance(league_allowances, Mapping) else None
+                            ),
+                        }
+                        try:
+                            projected = nba_projection.project_player_prop(
+                                player,
+                                source_category,
+                                history_rows,
+                                target,
+                                line=0,
+                                odds_offers=(),
+                            )
+                            projection_value = projected.projected_value
+                        except (ValueError, TypeError, KeyError):
+                            projection_value = None
+                tip = _instant(game.get("game_time"))
+                output.append({
+                    "game_id": game.get("game_id"),
+                    "date": game.get("game_date"),
+                    "game_date": game.get("game_date"),
+                    "game_time": game.get("game_time"),
+                    "start_et": tip.astimezone(EASTERN).strftime("%-I:%M %p ET") if tip else "",
+                    "team": team.get("abbreviation") or team.get("name"),
+                    "team_id": player.get("team_id"),
+                    "matchup": matchup,
+                    "home_team": home,
+                    "away_team": away,
+                    "player": player.get("player"),
+                    "player_id": player.get("player_id"),
+                    "market": category,
+                    "line": "",
+                    "projection": projection_value,
+                    "l10_hits": "",
+                    "l10_hit_rate": None,
+                    "l10_margin": None,
+                    "decision": "PASS",
+                    "block_code": "MARKET_LINE_UNAVAILABLE",
+                    "reason": "No live market line is currently offered.",
+                    "tier": "",
+                    "status": game.get("status"),
+                })
+    unique = {
+        (
+            str(row.get("game_id")),
+            _name(row.get("player")),
+            _market_key(row.get("market")),
+        ): row
+        for row in output
+    }
+    return sorted(unique.values(), key=lambda row: (row.get("start_et") or "", row.get("team") or "", row.get("player") or ""))
+
+
 def _project(
     data: Mapping[str, Any], now: datetime,
     *, exclusions: list[dict[str, Any]] | None = None,
+    evaluations: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     def excluded(player: str, market: str, reasons: Any) -> None:
         if exclusions is not None:
@@ -189,6 +449,31 @@ def _project(
         for offer in data.get("odds_offers", []):
             excluded(str(offer.get("player") or ""), str(offer.get("market") or ""),
                      ("INJURY_FEED_UNAVAILABLE",))
+            if evaluations is not None:
+                game = next(
+                    (item for item in data.get("games", [])
+                     if str(item.get("game_id")) == str(offer.get("game_id"))),
+                    {},
+                )
+                market = MARKETS.get(str(offer.get("market") or ""), "unknown")
+                player_match = next(
+                    (
+                        entry for entry in (data.get("player_history") or {}).values()
+                        if isinstance(entry, Mapping)
+                        and _name(entry.get("player")) == _name(offer.get("player"))
+                        and str(entry.get("team_id") or "") in {
+                            str((game.get("home_team") or {}).get("team_id") or ""),
+                            str((game.get("away_team") or {}).get("team_id") or ""),
+                        }
+                    ),
+                    None,
+                )
+                evaluation = _evaluation_record(
+                    offer, game, market, player=player_match,
+                    decision="PASS", block_code="INJURY_FEED_UNAVAILABLE",
+                )
+                if evaluation.get("team") and evaluation.get("matchup"):
+                    evaluations.append(evaluation)
         return []
     games = {
         str(game["game_id"]): game for game in data.get("games", [])
@@ -218,7 +503,7 @@ def _project(
     for offer in data.get("odds_offers", []):
         game_id = str(offer.get("game_id") or "")
         market = MARKETS.get(str(offer.get("market") or ""))
-        if game_id not in games or market is None or market == "player_points" or offer.get("locked"):
+        if game_id not in games or market is None or offer.get("locked"):
             continue
         if str(offer.get("side") or "").casefold() != "over":
             continue
@@ -241,6 +526,18 @@ def _project(
         if len(matches) != 1:
             excluded(str(offers[0].get("player") or ""), market,
                      ("SEASON_HISTORY_OR_PLAYER_MATCH_UNAVAILABLE",))
+            if evaluations is not None:
+                candidates = [
+                    player for player in (data.get("player_history") or {}).values()
+                    if isinstance(player, Mapping)
+                    and _name(player.get("player")) == player_name
+                    and str(player.get("team_id") or "") in team_ids
+                ]
+                if len(candidates) == 1:
+                    evaluations.append(_evaluation_record(
+                        offers[0], game, market, player=candidates[0],
+                        block_code="SEASON_HISTORY_OR_PLAYER_MATCH_UNAVAILABLE",
+                    ))
             continue
         player, history = matches[0]
         player = dict(player)
@@ -269,6 +566,11 @@ def _project(
                 for values in (allowances, league_allowances)
             ) or not isinstance(availability, Mapping) or not all(availability.get(key) for key in components):
                 excluded(player["player"], market, ("PRA_MATCHUP_COMPONENTS_UNAVAILABLE",))
+                if evaluations is not None:
+                    evaluations.append(_evaluation_record(
+                        offers[0], game, market, player=player,
+                        block_code="PRA_MATCHUP_COMPONENTS_UNAVAILABLE",
+                    ))
                 continue
             allowances = {**allowances, "pra": sum(allowances[key] for key in components)}
             league_allowances = {**league_allowances, "pra": sum(league_allowances[key] for key in components)}
@@ -282,6 +584,11 @@ def _project(
             or data.get("league_pace") is None
         ):
             excluded(player["player"], market, ("MATCHUP_DATA_INCOMPLETE",))
+            if evaluations is not None:
+                evaluations.append(_evaluation_record(
+                    offers[0], game, market, player=player,
+                    block_code="MATCHUP_DATA_INCOMPLETE",
+                ))
             continue
         target = {
             **context,
@@ -307,7 +614,13 @@ def _project(
                     player, market, history, target, line=offer["line"], odds_offers=[offer]
                 )
             except (ValueError, TypeError, KeyError) as exc:
-                rejected_reasons.add(f"INVALID_PROJECTION_INPUT:{type(exc).__name__}")
+                invalid_code = f"INVALID_PROJECTION_INPUT:{type(exc).__name__}"
+                rejected_reasons.add(invalid_code)
+                if evaluations is not None:
+                    evaluations.append(_evaluation_record(
+                        offer, game, market, player=player,
+                        block_code=invalid_code,
+                    ))
                 continue
             if not nba_projection.zero_overlap_eligible(projection):
                 rejected_reasons.update(projection.reasons or ("HIT_PRICE_OR_EDGE_GATE",))
@@ -334,8 +647,14 @@ def _project(
                                 rejected_reasons.add("PARLAY_PRICE_REQUIRES_68_PERCENT_HIT_ESTIMATE")
                             if projection.point_spread is not None and abs(projection.point_spread) >= 11.5:
                                 rejected_reasons.add("PARLAY_PRICE_BLOWOUT_SPREAD")
+            candidate_eval = _evaluation_record(
+                offer, game, market, player=player, projection=projection,
+                decision="PLAY" if projection.eligible else "PASS",
+            )
+            if evaluations is not None:
+                evaluations.append(candidate_eval)
             best = best_by_price_type.get(projection.parlay_only)
-            if nba_projection.zero_overlap_eligible(projection) and (
+            if projection.eligible and (
                 best is None
                 or (
                     nba_projection.solid_core_eligible(projection),
@@ -362,6 +681,13 @@ def _project(
                 home_team=game.get("home_team"),
                 away_team=game.get("away_team"),
                 edge=best.cushion,
+                decision="PLAY",
+                block_code="",
+                reason=(
+                    "Questionable status; verify active before tip-off."
+                    if best.injury_status == "questionable"
+                    else "Clears projection, role, price, and L10 trend gates."
+                ),
             )
             opponent = next((team for team in teams if str(team.get("team_id")) != str(player["team_id"])), {})
             item["opponent"] = opponent.get("abbreviation") or opponent.get("name")
@@ -371,7 +697,7 @@ def _project(
 
 def _publish(
     predictions: list[dict[str, Any]], data: dict[str, Any], rows: list[dict[str, str]],
-    now: datetime, secret: str,
+    now: datetime, secret: str, evaluations: list[dict[str, Any]] | None = None,
 ) -> None:
     boxscores, games, completed = _grade_inputs(rows, data, now.astimezone(EASTERN).date())
     # Tip-off may occur while the acquisition and grading requests are running.
@@ -381,6 +707,11 @@ def _publish(
         if game.get("game_id") and _upcoming(game, now)
     }
     predictions = [row for row in predictions if str(row.get("game_id")) in live_games]
+    evaluations = [
+        row for row in (evaluations or predictions)
+        if str(row.get("game_id")) in live_games
+        and row.get("team") and row.get("matchup")
+    ]
     tickets = nba_projection.build_zero_overlap_tickets(predictions)
     ticket_players = {
         _name(leg.get("player")) for ticket in tickets for leg in ticket.legs
@@ -395,40 +726,82 @@ def _publish(
                 "reasons": "CORE_NOT_SELECTED: combined odds, team/player uniqueness, or higher-ranked combination",
                 "timestamp": now.isoformat(),
             })
-    log_predictions = [row for row in predictions if not row.get("parlay_only")]
-    logged_keys = {
-        (str(row.get("game_id")), _name(row.get("player")), row.get("market"))
+    log_predictions = list(evaluations)
+    evaluation_keys = {
+        (
+            str(row.get("game_id")), _name(row.get("player")),
+            _market_key(row.get("market")), str(row.get("line") or ""),
+        )
         for row in log_predictions
     }
-    for ticket in tickets:
-        for leg in ticket.legs:
-            key = (str(leg.get("game_id")), _name(leg.get("player")), leg.get("market"))
-            if leg.get("parlay_only") and key not in logged_keys:
-                log_predictions.append(leg)
-                logged_keys.add(key)
+    for row in predictions:
+        key = (
+            str(row.get("game_id")), _name(row.get("player")),
+            _market_key(row.get("market")), str(row.get("line") or ""),
+        )
+        if key not in evaluation_keys:
+            log_predictions.append(row)
+            evaluation_keys.add(key)
     audit = _safe_audit(data.get("api_audit"), secret)
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     log_stage = LOG_PATH.with_name(f".{LOG_PATH.name}.{os.getpid()}.stage")
     report_stage = REPORT_PATH.with_name(f".{REPORT_PATH.name}.{os.getpid()}.stage")
+    json_stage = DAILY_SLATE_PATH.with_name(f".{DAILY_SLATE_PATH.name}.{os.getpid()}.stage")
     try:
         if LOG_PATH.exists():
             with LOG_PATH.open("rb") as source, log_stage.open("xb") as target:
                 target.write(source.read())
+        elif rows:
+            nba_reporting.upsert_predictions(rows, path=log_stage, now=now)
         history = nba_reporting.upsert_predictions(
             log_predictions, path=log_stage, boxscores=boxscores, games=games,
             completed_game_ids=completed, now=now,
         )
+        history_index = {
+            (
+                str(row.get("game_id")), _name(row.get("player")),
+                _market_key(row.get("market")), str(row.get("line") or ""),
+            ): row
+            for row in history
+        }
+        for evaluation in evaluations:
+            saved = history_index.get((
+                str(evaluation.get("game_id")),
+                _name(evaluation.get("player")),
+                _market_key(evaluation.get("market")),
+                str(evaluation.get("line") or ""),
+            ))
+            if saved:
+                evaluation["actual"] = saved.get("actual", "")
+                evaluation["result"] = saved.get("result", "")
+        watchlist = _watchlist_rows(data, evaluations, history, now)
         report = nba_reporting.generate_markdown_report(
-            predictions, parlays=tickets, api_audit=audit, generated_at=now, history=history
+            evaluations, parlays=tickets, api_audit=audit, generated_at=now,
+            history=history, watchlist=watchlist,
         )
         with report_stage.open("x", encoding="utf-8") as handle:
             handle.write(report)
+        with json_stage.open("x", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "date": now.astimezone(EASTERN).date().isoformat(),
+                    "generated_at": now.astimezone(EASTERN).isoformat(timespec="seconds"),
+                    "props": evaluations,
+                    "watchlist": watchlist,
+                },
+                handle,
+                ensure_ascii=False,
+                indent=2,
+            )
+            handle.write("\n")
         os.replace(log_stage, LOG_PATH)
         os.replace(report_stage, REPORT_PATH)
+        os.replace(json_stage, DAILY_SLATE_PATH)
     finally:
         log_stage.unlink(missing_ok=True)
         report_stage.unlink(missing_ok=True)
+        json_stage.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -460,10 +833,14 @@ def main() -> int:
         if errors:
             print("NBA props: provider data incomplete; see API audit", file=sys.stderr)
         if data.get("odds_offers"):
-            predictions = _project(data, now, exclusions=data["api_audit"])
+            evaluations: list[dict[str, Any]] = []
+            predictions = _project(
+                data, now, exclusions=data["api_audit"], evaluations=evaluations
+            )
         else:
             predictions = []
-        _publish(predictions, data, rows, now, secret)
+            evaluations = []
+        _publish(predictions, data, rows, now, secret, evaluations)
     except PipelineError as exc:
         print(f"NBA props: {exc}", file=sys.stderr)
         return 1
