@@ -36,6 +36,7 @@ from zoneinfo import ZoneInfo
 ESPN_BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 ODDS_API_BASE_URL = "https://api.the-odds-api.com/v4"
 ODDS_SPORT = "basketball_nba"
+ODDS_API_BOOKMAKERS = "fanduel,draftkings"
 NEW_YORK = ZoneInfo("America/New_York")
 DEFAULT_PROP_MARKETS = (
     "player_points",
@@ -56,6 +57,14 @@ WATCHLIST_MARKETS = {
     "lamelo ball": ("pra",),
     "austin reaves": ("pra",),
     "jayson tatum": ("pra", "threes"),
+}
+WATCHLIST_TEAMS = {
+    "jamal murray": "DEN",
+    "duncan robinson": "DET",
+    "cooper flagg": "DAL",
+    "lamelo ball": "CHA",
+    "austin reaves": "LAL",
+    "jayson tatum": "BOS",
 }
 
 JsonFetcher = Callable[[str, Mapping[str, str] | None, float], Any]
@@ -823,6 +832,7 @@ def _roster_players(payload: Mapping[str, Any], team_id: str) -> list[dict[str, 
                     "team": value.get("team", {}).get("abbreviation")
                     if isinstance(value.get("team"), Mapping)
                     else None,
+                    "age": value.get("age"),
                 }
             for key, child in value.items():
                 if key not in {"team"}:
@@ -1251,7 +1261,7 @@ def fetch_event_odds(
         {
             "apiKey": key,
             "regions": regions,
-            "bookmakers": "fanduel",
+            "bookmakers": ODDS_API_BOOKMAKERS,
             "markets": ",".join(markets),
             "oddsFormat": "american",
         }
@@ -1263,9 +1273,11 @@ def fetch_event_odds(
 
 
 def _team_spreads(event: Mapping[str, Any], odds: Mapping[str, Any]) -> dict[str, float]:
-    """Return signed FanDuel spreads keyed by the exact Odds API team name."""
+    """Return signed supported-book spreads keyed by the exact Odds API team name."""
     for book in odds.get("bookmakers", []):
-        if not isinstance(book, Mapping) or str(book.get("key", "")).casefold() != "fanduel":
+        if not isinstance(book, Mapping) or str(book.get("key", "")).casefold() not in {
+            "fanduel", "draftkings",
+        }:
             continue
         for market in book.get("markets", []):
             if not isinstance(market, Mapping) or market.get("key") != "spreads":
@@ -1327,6 +1339,21 @@ def acquire_nba_data(
         and (event := historical_events.get(str(game.get("game_id")))) is not None
         and _game_is_completed(event)
     ]
+    latest_team_game: dict[str, date] = {}
+    for historical_game in historical_games:
+        try:
+            game_day = date.fromisoformat(str(historical_game.get("game_date") or ""))
+        except ValueError:
+            continue
+        for side in ("home_team", "away_team"):
+            team_id = str((historical_game.get(side) or {}).get("team_id") or "")
+            if team_id and (team_id not in latest_team_game or game_day > latest_team_game[team_id]):
+                latest_team_game[team_id] = game_day
+    team_rest_days = {
+        team_id: (day - last_game_day).days - 1
+        for team_id, last_game_day in latest_team_game.items()
+        if last_game_day < day
+    }
     odds_events = fetch_odds_events(day, api_key=api_key, timeout=timeout, fetcher=fetcher)
     if schedule is None or not games:
         fallback_events = []
@@ -1820,6 +1847,8 @@ def acquire_nba_data(
                 else None
             )
             context["league_team_total"] = league_defensive_allowance["points"]
+            context["days_rest"] = team_rest_days.get(str(team_id))
+            context["opponent_days_rest"] = team_rest_days.get(str(opponent_id))
 
     if historical_schedule is None:
         season_schedule_status = "unavailable"
@@ -1842,6 +1871,7 @@ def acquire_nba_data(
         "games": games,
         "boxscores": boxscores,
         "historical_games": historical_games,
+        "team_rest_days": team_rest_days,
         "historical_boxscores": historical_boxscores,
         "player_stats": player_stats,
         "player_history": player_history,
@@ -1897,8 +1927,7 @@ def _normalize_odds_offers(
         if not isinstance(bookmaker, Mapping):
             continue
         book_key = str(bookmaker.get("key") or "").casefold()
-        book_title = str(bookmaker.get("title") or "").casefold()
-        if book_key != "fanduel" and book_title != "fanduel":
+        if book_key not in {"fanduel", "draftkings"}:
             continue
         for market in bookmaker.get("markets", []):
             if not isinstance(market, Mapping):

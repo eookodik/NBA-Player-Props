@@ -227,6 +227,7 @@ def _evaluation_record(
     reason = "; ".join(
         dict.fromkeys(reason_text.get(code, code.replace("_", " ").capitalize()) for code in reasons)
     )
+    rest_tag = item.get("rest_tag")
     if not block_code:
         priority = (
             "INJURY_OUT", "BLOCKED_BLOWOUT_BENCH", "L10_HISTORY_UNAVAILABLE",
@@ -236,6 +237,13 @@ def _evaluation_record(
             "ODDS_UNAVAILABLE", "QUESTIONABLE_STATUS",
         )
         block_code = next((code for code in priority if code in reasons), next(iter(reasons), ""))
+    reason = reason or (
+        "Meets the projection probability and edge thresholds."
+        if decision == "PLAY"
+        else reason_text.get(block_code, block_code)
+    )
+    if rest_tag:
+        reason = f"{rest_tag}: {reason}"
     item.update(
         game_id=str(game.get("game_id") or offer.get("game_id") or ""),
         date=game.get("game_date"),
@@ -267,11 +275,7 @@ def _evaluation_record(
         tier=item.get("tier"),
         decision=decision,
         block_code=block_code,
-        reason=reason or (
-            "Meets the projection probability and edge thresholds."
-            if decision == "PLAY"
-            else reason_text.get(block_code, block_code)
-        ),
+        reason=reason,
         eligible=decision == "PLAY",
         is_alternate=nba_projection._offer_is_alternate(offer),
         status=game.get("status"),
@@ -287,157 +291,58 @@ def _market_key(value: Any) -> str:
 def _watchlist_rows(
     data: Mapping[str, Any],
     evaluations: list[dict[str, Any]],
-    history: list[dict[str, Any]],
     now: datetime,
 ) -> list[dict[str, Any]]:
-    records_by_market: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
-    for row in history:
-        if str(row.get("result") or "").upper() in {"WIN", "LOSS"}:
-            records_by_market[
-                (_name(row.get("player")), _market_key(row.get("market")))
-            ].append(row)
     tracked: dict[str, set[str]] = {
         _name(player): set(markets)
         for player, markets in nba_data.WATCHLIST_MARKETS.items()
     }
-    for (player, market), graded in records_by_market.items():
-        wins = sum(str(row.get("result") or "").upper() == "WIN" for row in graded)
-        if len(graded) >= 4 and wins / len(graded) >= 0.70:
-            tracked.setdefault(player, set()).add(market)
-
-    by_current_market: dict[tuple[str, str], dict[str, Any]] = {}
-    for row in evaluations:
-        key = (_name(row.get("player")), _market_key(row.get("market")))
-        current = by_current_market.get(key)
-        if current is None or (
-            row.get("decision") == "PLAY", row.get("edge") if row.get("edge") is not None else float("-inf")
-        ) > (
-            current.get("decision") == "PLAY", current.get("edge") if current.get("edge") is not None else float("-inf")
-        ):
-            by_current_market[key] = row
+    expected_teams = {
+        _name(player): team for player, team in nba_data.WATCHLIST_TEAMS.items()
+    }
     current_games = [
         game for game in data.get("games", [])
         if isinstance(game, Mapping) and _upcoming(game, now)
     ]
-    output: list[dict[str, Any]] = [
-        row for (player, market), row in by_current_market.items()
-        if market in tracked.get(player, ())
-    ]
-    for player in (data.get("player_history") or {}).values():
-        if not isinstance(player, Mapping) or not player.get("team_id"):
+    scheduled_teams = {
+        (str(game.get("game_id") or ""), str(team.get("abbreviation") or "").upper())
+        for game in current_games
+        for team in (game.get("home_team") or {}, game.get("away_team") or {})
+        if isinstance(team, Mapping)
+    }
+    candidates: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+
+    def watchlist_rank(row: Mapping[str, Any]) -> tuple[float, float]:
+        try:
+            edge = float(row.get("edge"))
+        except (TypeError, ValueError):
+            edge = float("-inf")
+        return abs(float(row["odds"]) + 110), -edge
+
+    for row in evaluations:
+        player_key = _name(row.get("player"))
+        team = str(row.get("team") or "").upper()
+        odds = row.get("odds")
+        try:
+            price = float(odds)
+        except (TypeError, ValueError):
             continue
-        player_key = _name(player.get("player"))
-        for market in tracked.get(player_key, ()):
-            history_rows = player.get("season_history") or []
-            for game in current_games:
-                teams = [game.get("home_team") or {}, game.get("away_team") or {}]
-                team = next(
-                    (item for item in teams
-                     if str(item.get("team_id") or "") == str(player.get("team_id"))),
-                    None,
-                )
-                if team is None:
-                    continue
-                existing = by_current_market.get((player_key, market))
-                if existing is not None:
-                    output.append(existing)
-                    continue
-                away, home = game.get("away_team") or {}, game.get("home_team") or {}
-                matchup = (
-                    f"{away.get('abbreviation') or away.get('name')} @ "
-                    f"{home.get('abbreviation') or home.get('name')}"
-                )
-                category = market
-                source_category = {
-                    "pra": "player_pra",
-                    "points": "player_points",
-                    "threes": "player_threes",
-                    "rebounds": "player_rebounds",
-                    "assists": "player_assists",
-                }.get(category)
-                projection_value = None
-                season_average = None
-                if (
-                    source_category
-                    and player.get("season_history_complete") is True
-                    and isinstance((context := (data.get("matchup_context") or {}).get(
-                        str(game.get("game_id")), {}
-                    )), Mapping)
-                ):
-                    context = context.get(str(player["team_id"]), {})
-                    if isinstance(context, Mapping):
-                        allowances = context.get("defensive_allowance")
-                        league_allowances = context.get("league_defensive_allowance")
-                        availability = context.get("defensive_allowance_available")
-                        component = category if category != "pra" else "pra"
-                        if category == "pra" and isinstance(allowances, Mapping) and isinstance(league_allowances, Mapping):
-                            components = ("points", "rebounds", "assists")
-                            allowances = {
-                                **allowances, "pra": sum(allowances.get(key, 0) for key in components)
-                            }
-                            league_allowances = {
-                                **league_allowances,
-                                "pra": sum(league_allowances.get(key, 0) for key in components),
-                            }
-                            if isinstance(availability, Mapping):
-                                availability = {**availability, "pra": all(availability.get(key) for key in components)}
-                        target = {
-                            **context,
-                            "game_id": game.get("game_id"),
-                            "game_status": game.get("status"),
-                            "game_date": game.get("game_date"),
-                            "team_id": player.get("team_id"),
-                            "injury_statuses": data.get("injury_statuses"),
-                            "league_pace": data.get("league_pace"),
-                            "defensive_allowance_available": availability,
-                            "defensive_allowance": (
-                                allowances.get(component) if isinstance(allowances, Mapping) else None
-                            ),
-                            "league_defensive_allowance": (
-                                league_allowances.get(component)
-                                if isinstance(league_allowances, Mapping) else None
-                            ),
-                        }
-                        try:
-                            projected = nba_projection.project_player_prop(
-                                player,
-                                source_category,
-                                history_rows,
-                                target,
-                                line=0,
-                                odds_offers=(),
-                            )
-                            projection_value = projected.projected_value
-                            season_average = projected.season_average
-                        except (ValueError, TypeError, KeyError):
-                            projection_value = None
-                tip = _instant(game.get("game_time"))
-                output.append({
-                    "game_id": game.get("game_id"),
-                    "date": game.get("game_date"),
-                    "game_date": game.get("game_date"),
-                    "game_time": game.get("game_time"),
-                    "start_et": tip.astimezone(EASTERN).strftime("%-I:%M %p ET") if tip else "",
-                    "team": team.get("abbreviation") or team.get("name"),
-                    "team_id": player.get("team_id"),
-                    "matchup": matchup,
-                    "home_team": home,
-                    "away_team": away,
-                    "player": player.get("player"),
-                    "player_id": player.get("player_id"),
-                    "market": category,
-                    "line": "",
-                    "projection": projection_value,
-                    "season_average": season_average,
-                    "l10_hits": "",
-                    "l10_hit_rate": None,
-                    "l10_margin": None,
-                    "decision": "PASS",
-                    "block_code": "MARKET_LINE_UNAVAILABLE",
-                    "reason": "No live market line is currently offered.",
-                    "tier": "",
-                    "status": game.get("status"),
-                })
+        if (
+            player_key not in expected_teams
+            or team != expected_teams[player_key]
+            or _market_key(row.get("market")) not in tracked.get(player_key, ())
+            or bool(row.get("is_alternate"))
+            or str(row.get("bookmaker") or "").casefold() not in {"fanduel", "draftkings"}
+            or price == 0
+            or not -165 <= price <= 140
+            or (str(row.get("game_id") or ""), team) not in scheduled_teams
+        ):
+            continue
+        candidates[(player_key, _market_key(row.get("market")))].append(row)
+    output = [
+        min(rows, key=watchlist_rank)
+        for rows in candidates.values()
+    ]
     unique = {
         (
             str(row.get("game_id")),
@@ -522,7 +427,7 @@ def _project(
             continue
         if str(offer.get("side") or "").casefold() != "over":
             continue
-        if str(offer.get("bookmaker") or "").casefold() != "fanduel":
+        if str(offer.get("bookmaker") or "").casefold() not in {"fanduel", "draftkings"}:
             continue
         commence_time = _instant(offer.get("commence_time"))
         if commence_time is None or commence_time <= now:
@@ -691,6 +596,8 @@ def _project(
                 decision="PLAY",
                 block_code="",
                 reason=(
+                    f"{best.rest_tag}: " if best.rest_tag else ""
+                ) + (
                     "Questionable status; verify active before tip-off."
                     if best.injury_status == "questionable"
                     else "Meets the projection probability and edge thresholds."
@@ -782,7 +689,7 @@ def _publish(
             if saved:
                 evaluation["actual"] = saved.get("actual", "")
                 evaluation["result"] = saved.get("result", "")
-        watchlist = _watchlist_rows(data, evaluations, history, now)
+        watchlist = _watchlist_rows(data, evaluations, now)
         report = nba_reporting.generate_markdown_report(
             evaluations, parlays=tickets, api_audit=audit, generated_at=now,
             history=history, watchlist=watchlist,

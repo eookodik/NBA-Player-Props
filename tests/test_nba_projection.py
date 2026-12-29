@@ -242,7 +242,10 @@ class ProjectionTests(unittest.TestCase):
             rows,
             _target(),
             line=20.5,
-            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-195)],
+            odds_offers=[_offer(
+                20.5, market="player_points_rebounds_assists_alternate",
+                odds=-275, alternate=True,
+            )],
         )
         self.assertGreaterEqual(projection.cushion, 4.5)
         self.assertLess(projection.raw_unit_edge, 0)
@@ -325,56 +328,52 @@ class ProjectionTests(unittest.TestCase):
         rows = _history([20] * 15)
         accepted = project_player_prop(
             _player(), "pra", rows, _target(), line=20.5,
-            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-115)],
+            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-165)],
         )
         rejected = project_player_prop(
             _player(), "pra", rows, _target(), line=20.5,
-            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-114)],
-        )
-        lower_bound = project_player_prop(
-            _player(), "pra", rows, _target(), line=20.5,
-            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-185)],
-        )
-        beyond_lower_bound = project_player_prop(
-            _player(), "pra", rows, _target(), line=20.5,
-            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-196)],
-        )
-        pra_boundary = project_player_prop(
-            _player(), "pra", rows, _target(), line=20.5,
-            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-195)],
-        )
-        rebounds_below_boundary = project_player_prop(
-            _player(), "rebounds", [
-                {**row, "stats": {**row["stats"], "rebounds": 7}} for row in rows
-            ], _target(), line=4.5,
-            odds_offers=[_offer(4.5, market="player_rebounds", odds=-195)],
+            odds_offers=[_offer(20.5, market="player_points_rebounds_assists", odds=-166)],
         )
         self.assertTrue(accepted.eligible)
-        self.assertTrue(lower_bound.eligible)
-        self.assertTrue(rejected.eligible)
-        self.assertTrue(beyond_lower_bound.eligible)
-        self.assertFalse(beyond_lower_bound.parlay_only)
-        self.assertTrue(pra_boundary.eligible)
-        self.assertTrue(zero_overlap_eligible(pra_boundary))
-        self.assertFalse(pra_boundary.parlay_only)
-        self.assertTrue(rebounds_below_boundary.eligible)
+        self.assertEqual(accepted.tier, "TOP PRIORITY")
+        self.assertFalse(rejected.eligible)
+        self.assertIn("ODDS_UNAVAILABLE", rejected.reasons)
 
-    def test_all_enabled_market_keys_accept_minus_195_straights(self):
+    def test_alternate_lines_worse_than_cap_are_parlay_only_and_capped_at_minus_275(self):
         rows = _history([24] * 15)
         for row in rows:
             row["stats"].update(rebounds=7, assists=6, threes=4)
-        for market, line in (
-            ("player_points_rebounds_assists", 20.5), ("player_assists", 3.5),
-            ("player_rebounds", 4.5), ("player_threes", 2.5),
-        ):
-            with self.subTest(market=market):
-                projection = project_player_prop(
-                    _player(), market, rows, _target(), line=line,
-                    odds_offers=[_offer(line, market=market, odds=-195)],
-                )
-                self.assertTrue(projection.eligible)
-                self.assertTrue(zero_overlap_eligible(projection))
-                self.assertFalse(projection.parlay_only)
+        market = "player_points_rebounds_assists_alternate"
+        line = 20.5
+        eligible = project_player_prop(
+            _player(), "pra", rows, _target(), line=line,
+            odds_offers=[_offer(line, market=market, odds=-275, alternate=True)],
+        )
+        too_expensive = project_player_prop(
+            _player(), "pra", rows, _target(), line=line,
+            odds_offers=[_offer(line, market=market, odds=-276, alternate=True)],
+        )
+        main_too_expensive = project_player_prop(
+            _player(), "pra", rows, _target(), line=line,
+            odds_offers=[_offer(line, market="player_points_rebounds_assists", odds=-200)],
+        )
+        self.assertTrue(eligible.eligible)
+        self.assertEqual(eligible.tier, "PARLAY_ONLY")
+        self.assertTrue(eligible.parlay_only)
+        self.assertFalse(too_expensive.eligible)
+        self.assertFalse(main_too_expensive.eligible)
+
+    def test_draftkings_offer_is_accepted_for_supported_market(self):
+        rows = _history([20] * 15)
+        projection = project_player_prop(
+            _player(), "pra", rows, _target(), line=20.5,
+            odds_offers=[_offer(
+                20.5, market="player_points_rebounds_assists",
+                bookmaker="DraftKings", odds=-165,
+            )],
+        )
+        self.assertTrue(projection.eligible)
+        self.assertEqual(projection.bookmaker, "DraftKings")
 
     def test_alternate_price_and_spread_are_continuous_inputs(self):
         rows = _history([30] * 15)
@@ -395,10 +394,11 @@ class ProjectionTests(unittest.TestCase):
             player, "pra", rows, _target(), line=line, odds_offers=[offer],
         )
         self.assertTrue(accepted.eligible)
-        self.assertFalse(accepted.parlay_only)
+        self.assertTrue(accepted.parlay_only)
+        self.assertEqual(accepted.tier, "PARLAY_ONLY")
         self.assertTrue(rejected_spread.eligible)
         self.assertTrue(missing_spread.eligible)
-        self.assertFalse(missing_spread.parlay_only)
+        self.assertTrue(missing_spread.parlay_only)
         self.assertLess(rejected_spread.projected_minutes, accepted.projected_minutes)
 
     def test_threes_use_offered_lines_without_volume_gate(self):
@@ -714,7 +714,12 @@ class DedicatedParlayTests(unittest.TestCase):
         for count in (2, 3, 4, 5):
             with self.subTest(count=count):
                 odds = -135 if count == 2 else -185
-                tickets = build_zero_overlap_tickets([self.core(i, odds=odds) for i in range(count)])
+                changes = {} if count == 2 else {
+                    "tier": "PARLAY_ONLY", "parlay_only": True, "is_alternate": True,
+                }
+                tickets = build_zero_overlap_tickets([
+                    self.core(i, odds=odds, **changes) for i in range(count)
+                ])
                 self.assertEqual(tickets[0].size, 2 if count == 2 else 3)
                 self.assertEqual(len(tickets[0].legs), tickets[0].size)
                 self.assertEqual(tickets[0].stake, 5.0)
@@ -739,17 +744,56 @@ class DedicatedParlayTests(unittest.TestCase):
     def test_road_back_to_back_has_continuous_minutes_drag(self):
         rows = _history([23, 24, 25, 26, 27, 23, 24, 25, 26, 27], minutes=32)
         target = _target(game_date="2026-01-11")
-        rows[-1]["minutes"] = 38
         offers = [_offer(20.5), _offer(21.5)]
-        heavy = project_player_prop(_player(status="active"), "points", rows, target, line=20.5, odds_offers=offers)
+        standard = project_player_prop(_player(status="active"), "rebounds", rows, target, line=4.5, odds_offers=offers)
         rested = project_player_prop(_player(status="active"), "points", rows, _target(game_date="2026-01-12"), line=20.5, odds_offers=offers)
-        self.assertAlmostEqual(heavy.projected_minutes, rested.projected_minutes * 0.97)
-        self.assertAlmostEqual(heavy.projected_value, rested.projected_value * 0.97)
-        self.assertAlmostEqual(heavy.line_edge, heavy.projected_value - heavy.line)
-        unknown = project_player_prop(_player(status=None), "points", rows, target, line=20.5, odds_offers=offers)
-        self.assertAlmostEqual(unknown.projected_value, heavy.projected_value)
-        home = project_player_prop(_player(), "points", rows, _target(game_date="2026-01-11", is_home=True), line=20.5, odds_offers=offers)
-        self.assertAlmostEqual(home.projected_value, rested.projected_value)
+        rested_rebounds = project_player_prop(
+            _player(status="active"), "rebounds", rows,
+            _target(game_date="2026-01-12"), line=4.5, odds_offers=offers,
+        )
+        self.assertAlmostEqual(standard.projected_minutes, rested.projected_minutes - 1.2)
+        self.assertAlmostEqual(
+            standard.projected_value,
+            rested_rebounds.projected_value * standard.projected_minutes / rested_rebounds.projected_minutes * 0.975,
+        )
+        self.assertEqual(standard.rest_tag, "Road B2B")
+        points = project_player_prop(_player(status="active"), "points", rows, target, line=20.5, odds_offers=offers)
+        self.assertAlmostEqual(
+            points.projected_value,
+            rested.projected_value * points.projected_minutes / rested.projected_minutes * 0.975 * 0.985,
+        )
+        heavy_rows = _history([23, 24, 25, 26, 27, 23, 24, 25, 26, 27], minutes=34)
+        heavy = project_player_prop(
+            _player(status="active"), "rebounds", heavy_rows, target,
+            line=4.5, odds_offers=offers,
+        )
+        rested_heavy = project_player_prop(
+            _player(status="active"), "rebounds", heavy_rows,
+            _target(game_date="2026-01-12"), line=4.5, odds_offers=offers,
+        )
+        veteran = project_player_prop(
+            {**_player(status="active"), "age": 30}, "rebounds", rows, target,
+            line=4.5, odds_offers=offers,
+        )
+        expected_heavy = rested_heavy.projected_value * heavy.projected_minutes / rested_heavy.projected_minutes * 0.955
+        self.assertAlmostEqual(heavy.projected_value, expected_heavy)
+        self.assertAlmostEqual(veteran.projected_value, rested_rebounds.projected_value * veteran.projected_minutes / rested_rebounds.projected_minutes * 0.955)
+        home = project_player_prop(
+            _player(), "rebounds", rows, _target(game_date="2026-01-11", is_home=True),
+            line=4.5, odds_offers=offers,
+        )
+        self.assertAlmostEqual(
+            home.projected_value,
+            rested_rebounds.projected_value * home.projected_minutes / rested_rebounds.projected_minutes * 0.99,
+        )
+        self.assertEqual(home.rest_tag, "Home B2B")
+        rested_against_road_b2b = project_player_prop(
+            _player(), "rebounds", rows,
+            _target(game_date="2026-01-12", is_home=True, days_rest=1, opponent_days_rest=0),
+            line=4.5, odds_offers=offers,
+        )
+        self.assertAlmostEqual(rested_against_road_b2b.projected_value, rested_rebounds.projected_value * 1.02)
+        self.assertEqual(rested_against_road_b2b.rest_tag, "vs Opp Road B2B")
 
     def test_offer_selection_uses_probability_edge(self):
         rows = _history([27] * 5 + [21, 21] + [27] * 8, minutes=32)
@@ -858,7 +902,8 @@ class DedicatedParlayTests(unittest.TestCase):
         self.assertTrue(zero_overlap_eligible(self.leg(points_floor=10, rebounds_floor=8, line=14.5)))
         self.assertTrue(zero_overlap_eligible(self.leg(points_floor=10, assists_floor=8)))
         self.assertTrue(zero_overlap_eligible(self.leg(
-            parlay_only=True, odds=-265, probability_over=0.68, point_spread=-11.49,
+            parlay_only=True, is_alternate=True, odds=-265,
+            probability_over=0.68, point_spread=-11.49,
             best_offer={"market": "player_points_alternate", "is_alternate": True},
         )))
         self.assertTrue(zero_overlap_eligible(self.leg(

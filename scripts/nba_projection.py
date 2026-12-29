@@ -17,8 +17,8 @@ RECENT_WEIGHT = 0.55
 RECENT_GAMES = 5
 MIN_SEASON_MINUTES = 24.0
 MAIN_MAX_NEGATIVE_ODDS = -115
-MIN_STRAIGHT_ODDS = -195
-PARLAY_ONLY_ALT_MIN_ODDS = -265
+STRAIGHT_MAX_NEGATIVE_ODDS = -165
+PARLAY_ONLY_ALT_MIN_ODDS = -275
 ALT_MAX_NEGATIVE_ODDS = PARLAY_ONLY_ALT_MIN_ODDS
 PARLAY_ONLY_MIN_HIT_ESTIMATE = 0.68
 MAX_NON_BLOWOUT_SPREAD = 11.5
@@ -106,6 +106,8 @@ class PropProjection:
     direct_usage_spike: bool = False
     usage_minutes_boost: float = 0.0
     days_rest: int | None = None
+    opponent_days_rest: int | None = None
+    rest_tag: str | None = None
     last_game_minutes: float | None = None
     primary_star: bool = False
     season_games: int = 0
@@ -643,7 +645,7 @@ def best_odds_offer(
     *,
     history_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any] | None:
-    """Choose the offered FanDuel over with the largest probability edge."""
+    """Choose a supported-book over with the largest probability edge."""
     if _stat_thresholds(projection.market) is None or projection.projected_value is None:
         return None
     candidates: list[tuple[float, float, dict[str, Any]]] = []
@@ -653,7 +655,7 @@ def best_odds_offer(
             offer.get("locked", False),
         ):
             continue
-        if "fanduel" not in str(offer.get("bookmaker", "")).casefold():
+        if str(offer.get("bookmaker", "")).casefold() not in {"fanduel", "draftkings"}:
             continue
         if str(offer.get("side", "")).casefold() != "over":
             continue
@@ -688,6 +690,11 @@ def best_odds_offer(
             continue
         if odds == 0:
             continue
+        is_alternate = _offer_is_alternate(offer)
+        if odds < STRAIGHT_MAX_NEGATIVE_ODDS and (
+            not is_alternate or odds < PARLAY_ONLY_ALT_MIN_ODDS
+        ):
+            continue
         projected_value = projection.projected_value
         cushion = projected_value - line
         probability = _probability_over(
@@ -698,7 +705,10 @@ def best_odds_offer(
         )
         implied = abs(odds) / (abs(odds) + 100) if odds < 0 else 100 / (odds + 100)
         edge = probability - implied
+        parlay_only = is_alternate and odds < STRAIGHT_MAX_NEGATIVE_ODDS
         tier = _probability_tier(probability, edge)
+        if parlay_only:
+            tier = "PARLAY_ONLY" if probability >= PARLAY_ONLY_MIN_HIT_ESTIMATE else None
         push_probability = _probability_push(line, projected_value, projection.standard_deviation)
         raw_unit_edge = calculate_raw_unit_edge(probability, odds, push_probability)
         selected = dict(offer)
@@ -714,7 +724,7 @@ def best_odds_offer(
             probability_push=push_probability,
             raw_unit_edge=raw_unit_edge,
             edge=edge,
-            parlay_only=False,
+            parlay_only=parlay_only,
         )
         candidates.append((edge, probability, selected))
     if not candidates:
@@ -821,12 +831,52 @@ def project_player_prop(
     status = _injury_status(player, target)
     game_status = target.get("game_status")
     locked = _game_locked(game_status)
-    days_rest = _days_rest(season_rows, target)
+    history_days_rest = _days_rest(season_rows, target)
+    days_rest = target.get("days_rest")
+    if days_rest is None:
+        days_rest = history_days_rest
+    try:
+        days_rest = int(days_rest) if days_rest is not None else None
+    except (TypeError, ValueError):
+        days_rest = history_days_rest
+    opponent_days_rest = target.get("opponent_days_rest")
+    try:
+        opponent_days_rest = (
+            int(opponent_days_rest) if opponent_days_rest is not None else None
+        )
+    except (TypeError, ValueError):
+        opponent_days_rest = None
     last_game_minutes = _minutes_value(season_rows[-1]) if season_rows else None
-    if projected_minutes is not None and days_rest == 0 and target.get("is_home") is False:
-        projected_minutes *= 0.97
+    age = _optional_number(player, "age")
+    heavy_or_veteran = (
+        (season_mpg is not None and season_mpg >= 33.5)
+        or (age is not None and age >= 30)
+    )
+    rest_tag = None
+    rest_factor = 1.0
+    shooting_fatigue_factor = 1.0
+    if days_rest == 0 and target.get("is_home") is False:
+        rest_tag = "Road B2B"
+        rest_factor = 1.0 - (0.045 if heavy_or_veteran else 0.025)
+        if _canonical_market(market) in {"points", "threes"}:
+            shooting_fatigue_factor = 0.985
+    elif days_rest == 0 and target.get("is_home") is True:
+        rest_tag = "Home B2B"
+        rest_factor = 1.0 - (0.025 if heavy_or_veteran else 0.01)
+    elif (
+        days_rest is not None and days_rest >= 1
+        and opponent_days_rest == 0 and target.get("is_home") is True
+    ):
+        rest_tag = "vs Opp Road B2B"
+        rest_factor = 1.02
+    if projected_minutes is not None:
+        rest_minutes_discount = (
+            1.2 if rest_tag == "Road B2B" else 0.6 if rest_tag == "Home B2B" else 0.0
+        )
+        projected_minutes = max(0.0, projected_minutes - rest_minutes_discount)
     projection_value = (
         baseline * projected_minutes * (1 + injury_boost) * pace_factor * defense_factor
+        * rest_factor * shooting_fatigue_factor
         if baseline is not None and projected_minutes is not None
         and pace_factor is not None and defense_factor is not None
         else None
@@ -912,6 +962,8 @@ def project_player_prop(
         opponent_total_proxy=target.get("opponent_total_proxy"),
         league_team_total=target.get("league_team_total"),
         days_rest=days_rest,
+        opponent_days_rest=opponent_days_rest,
+        rest_tag=rest_tag,
         last_game_minutes=last_game_minutes,
     )
     offer = best_odds_offer(preliminary, odds_offers, history_rows=season_rows) if projection_value is not None else None
@@ -944,7 +996,7 @@ def project_player_prop(
         reasons.append("EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD")
     eligible = (
         offer is not None
-        and tier in {"TOP PRIORITY", "STRONG LEAN"}
+        and tier in {"TOP PRIORITY", "STRONG LEAN", "PARLAY_ONLY"}
         and not reasons
     )
     if not eligible and offer is not None and reasons:
@@ -1168,7 +1220,7 @@ def _eligible_leg(leg: Any) -> bool:
         and _value(leg, "side", "over") == "over"
         and not bool(_value(leg, "locked", False))
         and not _game_locked(_value(leg, "game_status"))
-        and _value(leg, "tier") in {"TOP PRIORITY", "STRONG LEAN"}
+        and _value(leg, "tier") in {"TOP PRIORITY", "STRONG LEAN", "PARLAY_ONLY"}
         and bool(_player_identity(leg))
         and bool(_team_identity(leg))
     )
@@ -1186,10 +1238,23 @@ def zero_overlap_eligible(leg: Any) -> bool:
     """Allow qualified plays with a valid offered price."""
     probability = _optional_number(leg, "probability_over")
     odds = _optional_number(leg, "odds")
+    parlay_only = bool(_value(leg, "parlay_only")) or _value(leg, "tier") == "PARLAY_ONLY"
+    offer = _value(leg, "best_offer")
+    is_alternate = bool(_value(leg, "is_alternate", False)) or (
+        isinstance(offer, Mapping) and _offer_is_alternate(offer)
+    )
+    if parlay_only:
+        price_allowed = (
+            odds is not None
+            and is_alternate
+            and PARLAY_ONLY_ALT_MIN_ODDS <= odds < STRAIGHT_MAX_NEGATIVE_ODDS
+        )
+    else:
+        price_allowed = odds is not None and odds >= STRAIGHT_MAX_NEGATIVE_ODDS
     return (
         _eligible_leg(leg)
         and probability is not None and 0 <= probability <= 1
-        and odds is not None and odds != 0
+        and odds is not None and odds != 0 and price_allowed
         and _optional_number(leg, "line") is not None
     )
 
