@@ -1,6 +1,6 @@
 # Full NBA Props Audit
 
-_Generated Dec 28, 2026 9:29 PM ET_
+_Generated Dec 28, 2026 9:53 PM ET_
 
 | Start ET | Team | Matchup | Player | Market | Line | Proj | L10 | Edge | Win % | Odds | Decision | Tier | Block Code | Reason | Actual | Result |
 |---|---|---|---|---|---:|---:|---:|---:|---:|---:|---|---|---|---|---:|---|
@@ -870,64 +870,64 @@ _Generated Dec 28, 2026 9:29 PM ET_
 
 | Source | Endpoint | Status | Records | Credits remaining | Checked (ET) |
 |---|---|---|---:|---:|---|
-| ESPN (154 requests) | ESPN requests (aggregated) | 38 succeeded · 0 failed · 116 unknown | 251 | — | Dec 28, 9:29 PM ET |
-| odds_api | /v4/sports/basketball_nba/events | 200 | 12 | 13973 | Dec 28, 9:29 PM ET |
-| odds_api | /v4/sports/basketball_nba/events/0089ab0a60332be8537d525b8b1f2d65/odds | 200 | 1 | 13962 | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
-| selection | — | — | — | — | Dec 28, 9:29 PM ET |
+| ESPN (154 requests) | ESPN requests (aggregated) | 38 succeeded · 0 failed · 116 unknown | 251 | — | Dec 28, 9:53 PM ET |
+| odds_api | /v4/sports/basketball_nba/events | 200 | 12 | 13962 | Dec 28, 9:53 PM ET |
+| odds_api | /v4/sports/basketball_nba/events/0089ab0a60332be8537d525b8b1f2d65/odds | 200 | 1 | 13951 | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
+| selection | — | — | — | — | Dec 28, 9:53 PM ET |
 
 ## Selection Exclusions
 

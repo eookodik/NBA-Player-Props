@@ -1,6 +1,6 @@
 # NBA Player Props
 
-_Generated Dec 28, 2026 9:29 PM ET_
+_Generated Dec 28, 2026 9:53 PM ET_
 
 ## PLAY vs. PASS Performance Scorecard
 
