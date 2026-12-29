@@ -38,15 +38,25 @@ ODDS_API_BASE_URL = "https://api.the-odds-api.com/v4"
 ODDS_SPORT = "basketball_nba"
 NEW_YORK = ZoneInfo("America/New_York")
 DEFAULT_PROP_MARKETS = (
+    "player_points",
     "player_rebounds",
     "player_assists",
     "player_threes",
     "player_points_rebounds_assists",
+    "player_points_alternate",
     "player_rebounds_alternate",
     "player_assists_alternate",
     "player_threes_alternate",
     "player_points_rebounds_assists_alternate",
 )
+WATCHLIST_MARKETS = {
+    "jamal murray": ("threes",),
+    "duncan robinson": ("threes",),
+    "cooper flagg": ("pra",),
+    "lamelo ball": ("pra",),
+    "austin reaves": ("pra",),
+    "jayson tatum": ("pra", "threes"),
+}
 
 JsonFetcher = Callable[[str, Mapping[str, str] | None, float], Any]
 _REQUEST_AUDIT: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar(
@@ -197,6 +207,7 @@ def _numeric_stat(value: Any) -> float | int | None:
     if isinstance(value, (int, float)):
         return value
     if isinstance(value, str):
+        value = value.strip().removesuffix("%").strip()
         if ":" in value:
             try:
                 minutes, seconds = value.split(":", 1)
@@ -589,8 +600,12 @@ def fetch_player_gamelog(
         f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{player}/gamelog?{params}",
         f"{ESPN_BASE_URL}/athletes/{player}/gamelog?{urllib.parse.urlencode({'season': season, 'seasontype': season_type})}",
     ]
-    result = _get_json(urls, timeout=timeout, fetcher=fetcher)
-    return result if isinstance(result, dict) else None
+    token = _CACHE_TTL_OVERRIDE.set(0)
+    try:
+        result = _get_json(urls, timeout=timeout, fetcher=fetcher)
+        return result if isinstance(result, dict) else None
+    finally:
+        _CACHE_TTL_OVERRIDE.reset(token)
 
 
 def select_slate_date(
@@ -829,6 +844,7 @@ _STAT_ALIASES = {
     "fg_attempted": {"fga", "field_goals_attempted"},
     "ft_attempted": {"fta", "free_throws_attempted"},
     "oreb": {"oreb", "offensive_rebounds"},
+    "usage": {"usg", "usage", "usage_percentage", "usage_pct", "usg_pct"},
 }
 
 
@@ -998,6 +1014,10 @@ def _player_history(records: Iterable[Mapping[str, Any]]) -> dict[str, dict[str,
             "season_stats": averages,
             "season_history": games,
             "last5": list(reversed(games[-5:])),
+            "usage_percentage": (
+                stat_totals["usage"] / stat_counts["usage"]
+                if stat_counts.get("usage") else None
+            ),
         }
     return result
 
@@ -1545,11 +1565,19 @@ def acquire_nba_data(
         _player_name_key(offer.get("player"))
         for offer in odds_offers
     }
+    tracked_names = {
+        _player_name_key(name) for name in WATCHLIST_MARKETS
+    }
     known_names = {
         _player_name_key(player.get("player"))
         for player in player_history.values()
     }
-    if offered_names - known_names:
+    watchlist_names_on_slate = {
+        _player_name_key(player.get("player"))
+        for player in player_history.values()
+        if str(player.get("team_id") or "") in selected_team_ids
+    }
+    if (offered_names - known_names) or (tracked_names - watchlist_names_on_slate):
         for team_id in sorted(selected_team_ids):
             roster = fetch_team_roster(team_id, season_year, timeout=timeout, fetcher=fetcher)
             if roster is None:
@@ -1557,9 +1585,19 @@ def acquire_nba_data(
                 continue
             for player in _roster_players(roster, team_id):
                 name = _player_name_key(player.get("player"))
-                if name in offered_names and name not in known_names:
+                if (
+                    name in offered_names and name not in known_names
+                ) or (
+                    name in tracked_names
+                    and str(player.get("team_id") or "") in selected_team_ids
+                    and (
+                        name not in watchlist_names_on_slate
+                        or str(player.get("player_id")) not in player_history
+                    )
+                ):
                     player_history[player["player_id"]] = player
                     known_names.add(name)
+                    watchlist_names_on_slate.add(name)
     for player_id, player in player_history.items():
         player["season_history_complete"] = False
         name = _player_name_key(player.get("player"))
@@ -1568,7 +1606,7 @@ def acquire_nba_data(
             and str(record.get("status") or "").strip().casefold() == "out"
             for record in injury_statuses
         )
-        if name not in offered_names and not injured_out:
+        if name not in offered_names and name not in tracked_names and not injured_out:
             continue
         payload = fetch_player_gamelog(player_id, season_year, timeout=timeout, fetcher=fetcher)
         if payload is None:

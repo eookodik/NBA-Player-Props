@@ -24,6 +24,8 @@ class ReportingTests(unittest.TestCase):
             "player_id": player.lower().replace(" ", "-"),
             "team": "AAA",
             "opponent": "BBB",
+            "home_team": {"abbreviation": "AAA"},
+            "away_team": {"abbreviation": "BBB"},
             "market": market,
             "side": "over",
             "line": line,
@@ -170,7 +172,7 @@ class ReportingTests(unittest.TestCase):
             ],
         )
 
-        section_start = report.index("## Top Individual NBA Player Prop Plays")
+        section_start = report.index("## Top Individual NBA Prop Plays")
         audit_start = report.index("## Live Odds & API Credit Audit")
         plays = report[section_start:audit_start]
         self.assertLess(plays.index("First"), plays.index("Second"))
@@ -198,12 +200,12 @@ class ReportingTests(unittest.TestCase):
             [*props, parlay_only], generated_at=generated,
             parlays=[{"name": "4-Leg Solid Core", "legs": props}],
         )
-        tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
+        tickets, individual = report.split("## Top Individual NBA Prop Plays")
         self.assertEqual(tickets.count("Unavailable:"), 1)
-        self.assertNotIn("| Best (AAA) |", tickets)
-        self.assertLess(individual.index("| Best (AAA) |"), individual.index("| Next (AAA) |"))
-        self.assertNotIn("| Parlay Only (AAA) |", individual)
-        self.assertIn("| Hit Estimate |", report)
+        self.assertNotIn("| AAA | AAA @ BBB | Best |", tickets)
+        self.assertLess(individual.index("| AAA | BBB @ AAA | Next |"), individual.index("| AAA | BBB @ AAA | Best |"))
+        self.assertNotIn("| Parlay Only |", individual)
+        self.assertIn("| Win % |", report)
 
     def test_matchups_and_chronological_ticket_order(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
@@ -226,14 +228,14 @@ class ReportingTests(unittest.TestCase):
             props, generated_at=generated,
             parlays=build_zero_overlap_tickets(props),
         )
-        tickets, individual = report.split("## Top Individual NBA Player Prop Plays")
-        self.assertIn("| Tip-Off ET | Matchup | Player | Prop |", report)
-        self.assertIn("| SAS @ GSW | Player 1 (SAS) |", individual)
+        tickets, individual = report.split("## Top Individual NBA Prop Plays")
+        self.assertIn("| Start ET | Team | Matchup | Player | Pick | Odds |", report)
+        self.assertIn("| SAS | SAS @ GSW | Player 1 |", individual)
         self.assertIn("Combined odds: +250", tickets)
         ring = tickets.split("### Core Parlay Ring")[1]
         self.assertIn("Player 0", ring)
         self.assertIn("Player 1", ring)
-        self.assertLess(individual.index("Player 0"), individual.index("Player 1"))
+        self.assertLess(individual.index("Player 1"), individual.index("Player 0"))
 
     def test_whole_number_threes_line_appears_in_ring_and_individual(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
@@ -251,7 +253,7 @@ class ReportingTests(unittest.TestCase):
         report = generate_markdown_report(
             props, generated_at=generated, parlays=build_zero_overlap_tickets(props),
         )
-        ring, individual = report.split("## Top Individual NBA Player Prop Plays")
+        ring, individual = report.split("## Top Individual NBA Prop Plays")
         self.assertIn("Shooter 0", ring)
         self.assertIn("Shooter 0", individual)
         self.assertIn("Made Threes Over 3", individual)
@@ -260,11 +262,41 @@ class ReportingTests(unittest.TestCase):
         row = self._prediction(
             "game", "Player", "rebounds", line=5.5,
             game_time="2026-12-20T19:00:00-05:00",
+            home_team=None, away_team=None,
         )
         report = generate_markdown_report(
             [row], generated_at=datetime.fromisoformat("2026-12-19T18:00:00-05:00")
         )
-        self.assertIn("| — | Player (AAA) |", report)
+        self.assertNotIn("| Player | Rebounds", report)
+
+    def test_best_straight_watchlist_lifetime_record_and_play_pass_scorecard(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        current = self._prediction(
+            "today", "Jayson Tatum", "pra", line=30.5,
+            game_time="2026-12-20T19:00:00-05:00",
+            odds=-145, probability_over=0.82, l10_hit_rate=0.8,
+            l10_hits="8/10", decision="PLAY", reason="L10 form and matchup clear the edge floor.",
+        )
+        history = [
+            {
+                "game_id": f"past-{index}", "player": "Jayson Tatum",
+                "market": "pra", "decision": "PLAY",
+                "result": "WIN" if index < 7 else "LOSS",
+            }
+            for index in range(9)
+        ] + [{
+            "game_id": "pass-loss", "player": "Other Player",
+            "market": "rebounds", "decision": "PASS", "result": "LOSS",
+        }]
+        report = generate_markdown_report(
+            [current], history=history, generated_at=generated,
+        )
+        self.assertIn("PLAY: 7-2", report)
+        self.assertIn("PASS: 0-1", report)
+        self.assertIn("## Best Straight Play of the Slate", report)
+        self.assertIn("## Key Player & Market Watchlist", report)
+        self.assertIn("8/10 | 7-2 (78%)", report)
+        self.assertIn("L10 form and matchup clear the edge floor.", report)
 
     def test_core_ring_renders_two_or_three_qualified_unique_players(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
@@ -314,7 +346,7 @@ class ReportingTests(unittest.TestCase):
         self.assertNotIn("Unavailable:", section)
         self.assertIn("Combined odds: +266", section)
         for i in range(3):
-            self.assertIn(f"| Core {i} (C{i}) |", section)
+            self.assertIn(f"| C{i} | BBB @ AAA | Core {i} |", section)
 
     def test_pra_price_and_expanded_ring_window_are_rendered(self):
         generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
@@ -331,11 +363,11 @@ class ReportingTests(unittest.TestCase):
             [pra, assists, non_pra], parlays=build_zero_overlap_tickets([pra, assists]),
             generated_at=generated,
         )
-        ring, individual = report.split("## Top Individual NBA Player Prop Plays")
+        ring, individual = report.split("## Top Individual NBA Prop Plays")
         self.assertIn("Combined odds: +163", ring)
-        self.assertIn("| Starter (AAA) |", ring)
-        self.assertIn("| Starter (AAA) |", individual)
-        self.assertNotIn("| Too Expensive", individual)
+        self.assertIn("| AAA | BBB @ AAA | Starter |", ring)
+        self.assertIn("| AAA | BBB @ AAA | Starter |", individual)
+        self.assertNotIn("Too Expensive", individual)
 
 
 if __name__ == "__main__":

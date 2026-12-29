@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from itertools import combinations
 from math import erf, floor, isclose, isfinite, prod, sqrt
 from statistics import mean, stdev
@@ -25,7 +25,7 @@ MAX_NON_BLOWOUT_SPREAD = 11.5
 MAX_PARLAY_TICKETS = 3
 MIN_PARLAY_SIZE = 3
 MAX_PARLAY_SIZE = 3
-MAX_PLAYERS_PER_TEAM = 2
+MAX_PLAYERS_PER_TEAM = 1
 MIN_PACE_FACTOR = 0.85
 MAX_PACE_FACTOR = 1.15
 DEFAULT_HOME_FACTOR = 1.02
@@ -41,6 +41,7 @@ SOLID_CORE_NAME = "Core Parlay Ring"
 MIN_HIT_ESTIMATE = 0.64
 CORE_MARKETS = frozenset({"rebounds", "assists", "pra", "threes"})
 PRIORITY_MARKETS = frozenset({"rebounds", "assists", "pra"})
+BLOWOUT_MARKETS = frozenset({"points", "rebounds", "assists", "pra"})
 CORE_MIN_MPG = 28.0
 MIN_SEASON_GAMES = 15
 MIN_SEASON_PRA = 22.0
@@ -100,6 +101,10 @@ class PropProjection:
     opponent_total_proxy: float | None = None
     league_team_total: float | None = None
     l10_hit_rate: float | None = None
+    l10_hits: str | None = None
+    l10_margin: float | None = None
+    direct_usage_spike: bool = False
+    usage_minutes_boost: float = 0.0
     days_rest: int | None = None
     last_game_minutes: float | None = None
     primary_star: bool = False
@@ -299,6 +304,13 @@ def _days_rest(rows: Sequence[Mapping[str, Any]], target: Mapping[str, Any]) -> 
 
 
 def _l10_hit_rate(rows: Sequence[Mapping[str, Any]], market: str, line: float) -> float | None:
+    metrics = _l10_metrics(rows, market, line)
+    return metrics[0] if metrics else None
+
+
+def _l10_metrics(
+    rows: Sequence[Mapping[str, Any]], market: str, line: float
+) -> tuple[float, str, float] | None:
     last_games = rows[-L10_GAMES:]
     if len(last_games) < L10_GAMES:
         return None
@@ -309,7 +321,8 @@ def _l10_hit_rate(rows: Sequence[Mapping[str, Any]], market: str, line: float) -
     ]
     if len(values) < L10_GAMES:
         return None
-    return sum(value > line for value in values) / L10_GAMES
+    hits = sum(value > line for value in values)
+    return hits / L10_GAMES, f"{hits}/10", mean(value - line for value in values)
 
 
 def _normal_cdf(value: float, center: float, deviation: float) -> float:
@@ -543,11 +556,41 @@ def _offer_is_alternate(offer: Mapping[str, Any]) -> bool:
 def _blowout_quarter_discount(spread: float | None) -> float:
     if spread is None:
         return 0.0
-    threshold = 11.5 if spread < 0 else 12.5
     margin = abs(spread)
-    if margin < threshold:
+    if margin < 13.5:
         return 0.0
-    return min(0.14, 0.08 + 0.01 * (margin - threshold))
+    return min(0.14, 0.08 + 0.01 * (margin - 13.5))
+
+
+def _usage_percentage(player: Mapping[str, Any]) -> float | None:
+    value = player.get("usage_percentage", player.get("usage_pct"))
+    if value is None:
+        usage_values = [
+            float(stats[key])
+            for row in _history_rows(player)
+            if isinstance((stats := row.get("stats")), Mapping)
+            for key in ("usage", "usage_percentage", "usage_pct", "usg_pct")
+            if isinstance(stats.get(key), (int, float))
+        ]
+        value = mean(usage_values) if usage_values else None
+    try:
+        usage = _number(value, "usage_percentage")
+    except ValueError:
+        return None
+    return usage * 100 if 0 < usage <= 1 else usage
+
+
+def _out_usage_minutes_boost(player: Mapping[str, Any], target: Mapping[str, Any]) -> float:
+    count = sum(
+        isinstance(teammate, Mapping)
+        and teammate.get("season_history_complete") is True
+        and player.get("team_id")
+        and str(teammate.get("team_id")) == str(player["team_id"])
+        and str(teammate.get("player_id") or "") != str(player.get("player_id") or "")
+        and (_usage_percentage(teammate) or 0) >= 24
+        for teammate in target.get("out_costars", ())
+    )
+    return min(0.09, 0.03 * count)
 
 
 def _out_costar_boost(player: Mapping[str, Any], target: Mapping[str, Any]) -> float:
@@ -628,8 +671,6 @@ def best_odds_offer(
         if line < minimum_line and not isclose(
             line, minimum_line, rel_tol=1e-12, abs_tol=1e-12
         ):
-            continue
-        if _canonical_market(projection.market) == "points":
             continue
         if _canonical_market(projection.market) == "threes" and not MIN_THREES_LINE <= line <= MAX_THREES_LINE:
             continue
@@ -773,17 +814,23 @@ def project_player_prop(
         projection_value = baseline * pace_factor * home_factor * defense_factor
     spread = _optional_number(target, "point_spread")
     quarter_discount = (
-        _blowout_quarter_discount(spread) if _canonical_market(market) in PRIORITY_MARKETS else 0.0
+        _blowout_quarter_discount(spread) if _canonical_market(market) in BLOWOUT_MARKETS else 0.0
     )
+    usage_minutes_boost = _out_usage_minutes_boost(player, target)
+    direct_usage_spike = usage_minutes_boost > 0
     injury_boost = (
-        _out_costar_boost(player, target) if _canonical_market(market) in PRIORITY_MARKETS else 0.0
+        min(
+            0.09,
+            (_out_costar_boost(player, target) if _canonical_market(market) in BLOWOUT_MARKETS else 0.0)
+            + (0.03 if direct_usage_spike else 0.0),
+        )
     )
     # Assume one quarter of expected minutes would otherwise be played in Q4.
     minutes_factor = 1 - quarter_discount / 4
     if projection_value is not None:
         projection_value *= minutes_factor * (1 + injury_boost)
     if projected_minutes is not None:
-        projected_minutes *= minutes_factor
+        projected_minutes *= minutes_factor * (1 + usage_minutes_boost)
     deviation = stdev(values) if len(values) > 1 else 0.0
     status = _injury_status(player, target)
     game_status = target.get("game_status")
@@ -816,9 +863,7 @@ def project_player_prop(
         reasons.append("INJURY_OUT")
     if locked:
         reasons.append("GAME_LOCK")
-    if _canonical_market(market) == "points":
-        reasons.append("POINTS_BLOCKED")
-    elif _canonical_market(market) in PRIORITY_MARKETS:
+    if _canonical_market(market) in {"rebounds", "assists", "pra"}:
         if not primary_star:
             reasons.append("SEASON_ROLE_NOT_QUALIFIED")
     elif _canonical_market(market) == "threes":
@@ -885,6 +930,8 @@ def project_player_prop(
         point_spread=spread,
         blowout_quarter_discount=quarter_discount,
         injury_boost=injury_boost,
+        direct_usage_spike=direct_usage_spike,
+        usage_minutes_boost=usage_minutes_boost,
         team_total_proxy=target.get("team_total_proxy"),
         opponent_total_proxy=target.get("opponent_total_proxy"),
         league_team_total=target.get("league_team_total"),
@@ -897,6 +944,9 @@ def project_player_prop(
 
     selected_line = _number(offer["line"], "offer line") if offer else initial_line
     hit_rate = _l10_hit_rate(season_rows, market, selected_line)
+    l10_metrics = _l10_metrics(season_rows, market, selected_line)
+    l10_hits = l10_metrics[1] if l10_metrics else None
+    l10_margin = l10_metrics[2] if l10_metrics else None
     if projection_value is not None:
         projection_value = (
             _number(offer["projected_value"], "projected_value")
@@ -920,6 +970,30 @@ def project_player_prop(
     )
     if tier is None and cushion is not None and stat_limits is not None:
         tier = _tier_for(market, cushion)
+    market_key = _canonical_market(market)
+    if l10_metrics is None:
+        reasons.append("L10_HISTORY_UNAVAILABLE")
+    elif (
+        hit_rate is None
+        or hit_rate < (0.60 if direct_usage_spike else 0.70)
+        or l10_margin is None
+        or l10_margin <= 0
+    ):
+        reasons.append(
+            "L10_HIT_RATE_BELOW_60_WITH_OUT_USAGE_SPIKE"
+            if direct_usage_spike
+            else "L10_HIT_RATE_BELOW_70_OR_MARGIN_NONPOSITIVE"
+        )
+    minute_floor = 22.0 if market_key == "threes" else 26.0
+    if market_key in {"pra", "points", "threes"} and (
+        projected_minutes is None or projected_minutes < minute_floor
+    ):
+        reasons.append("PROJECTED_MINUTES_BELOW_ROLE_FLOOR")
+    if (
+        spread is not None and abs(spread) >= 13.5
+        and cushion is not None and stat_limits is not None and cushion < stat_limits[1]
+    ):
+        reasons.append("BLOCKED_BLOWOUT_BENCH")
     eligible = (
         offer is not None
         and tier in {"TOP PRIORITY", "STRONG LEAN"}
@@ -956,6 +1030,8 @@ def project_player_prop(
             "reasons": tuple(dict.fromkeys(reasons)),
             "best_offer": offer,
             "l10_hit_rate": hit_rate,
+            "l10_hits": l10_hits,
+            "l10_margin": l10_margin,
             "parlay_only": bool(offer and offer.get("parlay_only")),
         }
     )
@@ -1084,6 +1160,20 @@ def apply_guardrails(
         reasons.append("LOW_MINUTES")
     if projection.injury_status in {"out", "doubtful"}:
         reasons.append("INJURY_OUT")
+    if projection.l10_hit_rate is None or projection.l10_margin is None:
+        reasons.append("L10_HISTORY_UNAVAILABLE")
+    elif (
+        projection.l10_hit_rate < (0.60 if projection.direct_usage_spike else 0.70)
+        or projection.l10_margin <= 0
+    ):
+        reasons.append("L10_HIT_RATE_BELOW_REQUIRED_FLOOR")
+    market = _canonical_market(projection.market)
+    minute_floor = 22.0 if market == "threes" else 26.0
+    if market in {"pra", "points", "threes"} and (
+        projection.projected_minutes is None
+        or projection.projected_minutes < minute_floor
+    ):
+        reasons.append("PROJECTED_MINUTES_BELOW_ROLE_FLOOR")
     deduped = tuple(dict.fromkeys(reasons))
     return GuardrailResult(projection, projection.eligible and not deduped, deduped)
 
@@ -1322,6 +1412,17 @@ def _player_keys(leg: Any) -> frozenset[str]:
     return frozenset(keys)
 
 
+def _chronological_key(leg: Any) -> tuple[float, str]:
+    raw = _value(leg, "game_time") or _value(leg, "start_et")
+    try:
+        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).timestamp(), _player_identity(leg)
+    except (TypeError, ValueError, OverflowError):
+        return float("inf"), _player_identity(leg)
+
+
 def _combined_american_odds(legs: Sequence[Any]) -> float | None:
     decimal_odds: list[float] = []
     for leg in legs:
@@ -1373,7 +1474,7 @@ def build_zero_overlap_tickets(legs: Sequence[Any]) -> tuple[ParlayTicket, ...]:
     return (
         ParlayTicket(
             1,
-            selected,
+            tuple(sorted(selected, key=_chronological_key)),
             len(selected),
             sum(_raw_edge(leg) for leg in selected),
             SOLID_CORE_NAME,
@@ -1467,7 +1568,7 @@ def build_parlay_tickets(
         output.append(
             ParlayTicket(
                 ticket_number=len(output) + 1,
-                legs=tuple(selected),
+                legs=tuple(sorted(selected, key=_chronological_key)),
                 size=len(selected),
                 combined_raw_unit_edge=sum(_raw_edge(leg) for leg in selected),
             )

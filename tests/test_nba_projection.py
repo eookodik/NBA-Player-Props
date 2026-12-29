@@ -102,9 +102,9 @@ class ProjectionTests(unittest.TestCase):
         rows = _history([20] * 15, minutes=32)
         player = _player()
         baseline = project_player_prop(player, "pra", rows, _target(), line=20.5)
-        for spread, discount in [(-11.49, 0), (-11.5, 0.08), (-14.5, 0.11),
-                                 (-17.5, 0.14), (12.49, 0), (12.5, 0.08),
-                                 (18.5, 0.14)]:
+        for spread, discount in [(-13.49, 0), (-13.5, 0.08), (-16.5, 0.11),
+                                 (-19.5, 0.14), (13.49, 0), (13.5, 0.08),
+                                 (19.5, 0.14)]:
             with self.subTest(spread=spread):
                 result = project_player_prop(player, "pra", rows, _target(point_spread=spread), line=20.5)
                 self.assertAlmostEqual(result.blowout_quarter_discount, discount)
@@ -115,8 +115,8 @@ class ProjectionTests(unittest.TestCase):
 
     def test_whole_threes_line_accounts_for_pushes(self):
         rows = _history([25] * 15)
-        for index, row in enumerate(rows):
-            row["stats"]["threes"] = 3 if index % 2 else 5
+        for index, row in enumerate(rows[-10:]):
+            row["stats"]["threes"] = 3 if index < 2 else 5
         projection = project_player_prop(
             _player(), "threes", rows, _target(), line=3.0,
             odds_offers=[_offer(3.0, market="player_threes")],
@@ -200,7 +200,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertTrue(projection.eligible)
 
     def test_high_cushion_is_not_rejected_by_negative_raw_unit_ev(self):
-        rows = _history([0] * 14 + [200])
+        rows = _history([0, 0, 0, 0, 150] + [25] * 10)
         projection = project_player_prop(
             _player(),
             "pra",
@@ -252,7 +252,7 @@ class ProjectionTests(unittest.TestCase):
         }
         for market, (line, cushion, stat_value) in examples.items():
             with self.subTest(market=market):
-                rows = _history([stat_value] * (15 if market in {"threes", "rebounds", "assists"} else 8))
+                rows = _history([stat_value] * 15)
                 if market == "threes":
                     for row in rows:
                         row["stats"]["3pt_attempted"] = 7
@@ -280,10 +280,6 @@ class ProjectionTests(unittest.TestCase):
                     line=line,
                     odds_offers=[offer],
                 )
-                if market == "points":
-                    self.assertFalse(projection.eligible)
-                    self.assertIn("POINTS_BLOCKED", projection.reasons)
-                    continue
                 self.assertTrue(projection.eligible)
                 self.assertAlmostEqual(projection.cushion, cushion)
                 self.assertEqual(projection.tier, "TOP PRIORITY")
@@ -433,8 +429,8 @@ class ProjectionTests(unittest.TestCase):
             player, "points", rows, _target(), line=20.5,
             odds_offers=[_offer(20.5)],
         )
-        self.assertFalse(points.eligible)
-        self.assertIn("POINTS_BLOCKED", points.reasons)
+        self.assertTrue(points.eligible)
+        self.assertNotIn("POINTS_BLOCKED", points.reasons)
 
     def test_season_role_thresholds_are_inclusive_and_independent(self):
         def projection(count=15, minutes=28, points=13):
@@ -759,6 +755,41 @@ class DedicatedParlayTests(unittest.TestCase):
         self.assertEqual(projection.days_rest, 1)
         self.assertEqual(projection.l10_hit_rate, 1.0)
         self.assertEqual(projection.last_game_minutes, 30)
+
+    def test_l10_floor_margin_and_verified_out_usage_relaxation(self):
+        rows = _history([20] * 15, minutes=32)
+        for row in rows[-10:-7]:
+            row["stats"]["points"] = 10
+        target = _target()
+        offer = _offer(20.5, market="player_points_rebounds_assists")
+        standard = project_player_prop(
+            _player(), "pra", rows, target, line=20.5, odds_offers=[offer],
+        )
+        self.assertTrue(standard.eligible)
+        self.assertEqual(standard.l10_hits, "7/10")
+        self.assertGreater(standard.l10_margin, 0)
+
+        for row in rows[-10:-7]:
+            row["stats"]["points"] = 10
+        rows[-7]["stats"]["points"] = 10
+        without_spike = project_player_prop(
+            _player(), "pra", rows, target, line=20.5, odds_offers=[offer],
+        )
+        self.assertEqual(without_spike.l10_hits, "6/10")
+        self.assertFalse(without_spike.eligible)
+
+        target["out_costars"] = [{
+            "player_id": "out-star", "team_id": "t1",
+            "season_history_complete": True, "usage_percentage": 24.0,
+        }]
+        with_spike = project_player_prop(
+            _player(), "pra", rows, target, line=20.5, odds_offers=[offer],
+        )
+        self.assertTrue(with_spike.direct_usage_spike)
+        self.assertEqual(with_spike.usage_minutes_boost, 0.03)
+        self.assertGreater(with_spike.projected_minutes, standard.projected_minutes)
+        self.assertTrue(with_spike.eligible)
+        self.assertEqual(with_spike.l10_hits, "6/10")
 
     def test_l10_does_not_replace_missing_recent_stat_with_older_game(self):
         rows = _history([24] * 11)

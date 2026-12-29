@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import os
 import shutil
 import sys
@@ -69,9 +70,11 @@ class PropsIntegrationTests(unittest.TestCase):
         self.directory.mkdir()
         self.log = self.directory / "log.csv"
         self.report = self.directory / "report.md"
+        self.daily_slate = self.directory / "daily_slate.json"
         self.patches = [
             patch.object(nba_props, "LOG_PATH", self.log),
             patch.object(nba_props, "REPORT_PATH", self.report),
+            patch.object(nba_props, "DAILY_SLATE_PATH", self.daily_slate),
             patch.dict(os.environ, {"ODDS_API_KEY": "test-key"}),
         ]
         for item in self.patches:
@@ -188,8 +191,8 @@ class PropsIntegrationTests(unittest.TestCase):
         result, _ = self.run_pipeline(day, data)
         self.assertEqual(result, 0)
         report = self.report.read_text(encoding="utf-8")
-        self.assertNotIn("Test Player", report.split("## Live Odds & API Credit Audit")[0])
-        self.assertIn("INJURY_FEED_UNAVAILABLE", report)
+        self.assertIn("Test Player", report.split("## Live Odds & API Credit Audit")[0])
+        self.assertIn("| PASS | Live injury status could not be verified.", report)
 
     def test_empty_slate_and_failed_odds_are_nonfatal(self):
         _, day, data = slate_fixture()
@@ -279,7 +282,7 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertIn("Player 13", report)
         self.assertIn("Core Parlay Ring ($5.00)", report)
         self.assertNotIn("6-Leg Lotto", report)
-        self.assertIn("| Tip-Off ET | Matchup | Player | Prop | Odds | Projection | Edge | Hit Estimate | Tier |", report)
+        self.assertIn("| Start ET | Team | Matchup | Player | Pick / Odds | Proj | L10 | Model W-L | Edge | Win % | Tier | Decision | Reason |", report)
 
     def test_boxscore_rows_do_not_duplicate_season_history(self):
         now, _, data = slate_fixture()
@@ -337,11 +340,11 @@ class PropsIntegrationTests(unittest.TestCase):
         report = nba_props.nba_reporting.generate_markdown_report(
             picks, parlays=tickets, generated_at=now,
         )
-        ring, individual = report.split("## Top Individual NBA Player Prop Plays")
-        self.assertIn("| Test Player (AAA) |", ring)
-        self.assertIn("| Test Player (AAA) |", individual)
-        self.assertIn("| Other Starter (CCC) |", ring)
-        self.assertIn("| Other Starter (CCC) |", individual)
+        ring, individual = report.split("## Top Individual NBA Prop Plays")
+        self.assertIn("| AAA | BBB @ AAA | Test Player |", ring)
+        self.assertIn("| AAA | BBB @ AAA | Test Player |", individual)
+        self.assertIn("| CCC | BBB @ CCC | Other Starter |", ring)
+        self.assertIn("| CCC | BBB @ CCC | Other Starter |", individual)
 
     def test_excluded_star_has_visible_market_specific_reason(self):
         now, _, data = slate_fixture()
@@ -382,9 +385,9 @@ class PropsIntegrationTests(unittest.TestCase):
         data["injury_statuses"] = [{"player_id": "8", "team_id": "1", "status": "Out"}]
         data["matchup_context"]["game1"]["1"]["point_spread"] = -14.5
         result = nba_props._project(data, now)[0]
-        self.assertAlmostEqual(result["blowout_quarter_discount"], 0.11)
+        self.assertAlmostEqual(result["blowout_quarter_discount"], 0.09)
         self.assertAlmostEqual(result["injury_boost"], 0.03)
-        self.assertAlmostEqual(result["projected_value"], original["projected_value"] * (1 - 0.11 / 4) * 1.03)
+        self.assertAlmostEqual(result["projected_value"], original["projected_value"] * (1 - 0.09 / 4) * 1.03)
         data["injury_statuses"][0]["status"] = "Doubtful"
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
         data["injury_statuses"][0]["status"] = "Out"
@@ -406,6 +409,110 @@ class PropsIntegrationTests(unittest.TestCase):
         data["injury_statuses"] = [{"player_id": "8", "status": "Out"}]
         data["player_history"]["8"]["season_history"] = star["season_history"][:14]
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
+
+    def test_play_and_pass_are_exported_and_persisted_with_required_fields(self):
+        now, day, data = slate_fixture()
+        player = data["player_history"]["7"]
+        second = {
+            **player, "player_id": "8", "player": "Second Player",
+            "season_history": [
+                {**row, "player_id": "8", "player": "Second Player"}
+                for row in player["season_history"]
+            ],
+        }
+        data["player_history"]["8"] = second
+        data["injury_statuses"] = [{"player_id": "7", "team_id": "1", "status": "Out"}]
+        data["odds_offers"].append({
+            **data["odds_offers"][0], "player": "Second Player", "player_id": "8",
+        })
+
+        result, _ = self.run_pipeline(day, data)
+
+        self.assertEqual(result, 0)
+        exported = json.loads(self.daily_slate.read_text(encoding="utf-8"))
+        decisions = {row["player"]: row["decision"] for row in exported["props"]}
+        self.assertEqual(decisions, {"Test Player": "PASS", "Second Player": "PLAY"})
+        with self.log.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            fields = set(reader.fieldnames or ())
+            rows = list(reader)
+        self.assertTrue({
+            "date", "start_et", "team", "matchup", "player", "market", "line",
+            "projection", "l10_hits", "edge", "win_pct", "odds", "decision",
+            "tier", "block_code", "reason",
+        }.issubset(fields))
+        self.assertEqual({row["decision"] for row in rows}, {"PLAY", "PASS"})
+        self.assertEqual(
+            {row["player"]: row["block_code"] for row in rows}["Test Player"],
+            "INJURY_OUT",
+        )
+
+    def test_alternate_lines_are_exported_graded_and_keep_post_tip_snapshots(self):
+        now, _, data = slate_fixture()
+        first_offer = data["odds_offers"][0]
+        data["odds_offers"] = [
+            {**first_offer, "line": 30.5},
+            {**first_offer, "line": 40.5, "odds": -110},
+        ]
+        evaluations = []
+        predictions = nba_props._project(data, now, evaluations=evaluations)
+
+        nba_props._publish(predictions, data, [], now, "test-key", evaluations)
+
+        exported = json.loads(self.daily_slate.read_text(encoding="utf-8"))
+        self.assertEqual(
+            {row["line"] for row in exported["props"]},
+            {30.5, 40.5},
+        )
+        before_tip = nba_props.nba_reporting.read_log(self.log)
+        line_30 = next(row for row in before_tip if row["line"] == "30.5")
+        self.assertEqual(
+            {row["line"] for row in before_tip if row["player"] == "Test Player"},
+            {"30.5", "40.5"},
+        )
+
+        boxscore = {
+            "boxscore": {"players": [{
+                "team": {"displayName": "AAA"},
+                "statistics": [{
+                    "labels": ["PTS", "REB", "AST"],
+                    "athletes": [{
+                        "athlete": {"displayName": "Test Player"},
+                        "stats": ["25", "8", "7"],
+                    }],
+                }],
+            }]},
+        }
+        final_game = {"game_id": "game1", "status": "STATUS_FINAL"}
+        nba_props.nba_reporting.upsert_predictions(
+            [], self.log, games=[final_game], completed_game_ids=["game1"],
+            boxscores={"game1": boxscore}, now=now + timedelta(hours=3),
+        )
+        changed = dict(line_30, projection="999", odds="-999")
+        graded = nba_props.nba_reporting.upsert_predictions(
+            [changed], self.log, games=[final_game], completed_game_ids=["game1"],
+            boxscores={"game1": boxscore}, now=now + timedelta(hours=3),
+        )
+        graded_by_line = {row["line"]: row for row in graded}
+        self.assertEqual(graded_by_line["30.5"]["result"], "WIN")
+        self.assertEqual(graded_by_line["40.5"]["result"], "LOSS")
+        self.assertEqual(graded_by_line["30.5"]["projection"], line_30["projection"])
+        self.assertEqual(graded_by_line["30.5"]["odds"], line_30["odds"])
+
+    def test_static_watchlist_tracks_player_when_market_line_is_missing(self):
+        now, _, data = slate_fixture()
+        player = data["player_history"]["7"]
+        player["player"] = "Jayson Tatum"
+        watchlist = nba_props._watchlist_rows(data, [], [], now)
+        row = next(
+            entry for entry in watchlist
+            if entry["player"] == "Jayson Tatum" and entry["market"] == "pra"
+        )
+        self.assertEqual(row["decision"], "PASS")
+        self.assertEqual(row["block_code"], "MARKET_LINE_UNAVAILABLE")
+        self.assertEqual(row["team"], "AAA")
+        self.assertEqual(row["matchup"], "BBB @ AAA")
+        self.assertIsNotNone(row["projection"])
 
     def test_provider_exception_does_not_expose_key_or_replace_report(self):
         _, day, _ = slate_fixture()

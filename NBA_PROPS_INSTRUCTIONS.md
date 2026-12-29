@@ -12,17 +12,21 @@ Install dependencies with `python -m pip install -r requirements.txt`, set
 `ODDS_API_KEY` to a The Odds API key, then run `python scripts/nba_props.py`.
 The workflow uses the GitHub Actions secret of the same name. It runs at 11 AM,
 5 PM, and 8:15 PM America/New_York, including daylight-saving changes, and can
-also be started manually. The report is `results/README.md` and the persistent
-history is `data/daily_props_log.csv`.
+also be started manually. The report is `results/README.md`, the current slate
+export is `results/daily_slate.json`, and persistent graded history is
+`results/history_log.csv`. The previous `data/daily_props_log.csv` is imported
+when the new history file is first created.
 
 ## Projections and qualification
 
 The preceding 14 Eastern calendar days are fetched individually from ESPN's
 daily scoreboard; completed game summaries supply matchup pace and defensive
-allowances and identify players. Offered players' ESPN season game logs supply
-their season statistics and recent game history. Rosters help identify offered
-players who have not appeared in the recent box scores. A missing season game
-log is not treated as a full-season sample.
+allowances and identify players. Injuries and player game logs are fetched
+directly from ESPN's public JSON APIs; the pipeline does not scrape HTML.
+Offered players' ESPN season game logs supply their season statistics and
+recent game history. Rosters help identify offered players who have not
+appeared in the recent box scores. A missing season game log is not treated as
+a full-season sample.
 
 For each statistic the baseline is 45% of the available season per-game
 average plus 55% of the last five games' per-game average (or all available
@@ -36,15 +40,21 @@ The baseline is multiplied by:
    the range 0.85–1.15.
 3. 1.02 at home or 1.00 away, a fixed heuristic rather than a fitted estimate.
 
-FanDuel game spreads are requested with the live event odds and mapped to
-each team with the sportsbook sign (negative for favorites). For PRA, Assists,
-and Rebounds, a favorite at -11.5 or shorter, or an underdog at +12.5 or
-longer, has its expected fourth-quarter minutes discounted by 8%, increasing
-by one percentage point per additional spread point to a maximum of 14%.
-Assuming one quarter of projected minutes occurs in the fourth quarter, both
-projected minutes and the stat projection are multiplied by `1 - discount/4`.
-This is a heuristic, not a measured benching probability. If the spread is
-unavailable, no discount is inferred and the acquisition error is reported.
+PRA and Points require at least 26 projected minutes; Made Threes require at
+least 22 projected minutes. A spread of at least 13.5 points applies the
+fourth-quarter discount to PRA, Points, Rebounds, and Assists overs. A prop
+fourth-quarter discount curve to projected minutes and production. Assuming
+one quarter of projected minutes occurs in the fourth quarter, both are
+multiplied by `1 - discount/4`; the curve starts at an 8% fourth-quarter
+discount and caps at 14%. This is a heuristic, not a measured benching
+probability. A prop that no longer clears its strong-lean cushion is blocked
+as `BLOCKED_BLOWOUT_BENCH`.
+
+Every candidate requires a verified 10-game sample, at least 7 hits, and
+positive average margin over its line. The floor relaxes to 6/10 only when a
+confirmed OUT teammate has a complete ESPN game log showing at least 24% usage.
+Questionable status is explicitly surfaced; Out and Doubtful players are
+blocked.
 
 For those same markets, each teammate confirmed OUT who has a complete season
 log with at least 15 games, 28 MPG, and 22 PRA/game adds a 3% projection
@@ -61,19 +71,21 @@ audited and unsupported picks are omitted without failing the run. If a
 logged game's summary is unavailable, grading is deferred. Invalid persisted
 inputs, missing configuration, and publication failures still fail explicitly.
 
-Only FanDuel overs are considered. PRA (`player_points_rebounds_assists`),
-Assists (`player_assists`), Rebounds (`player_rebounds`), and Made Threes
-(`player_threes`) are explicitly enabled. Straight-bet prices must fall between
+Only FanDuel overs are considered. Points, PRA
+(`player_points_rebounds_assists`), Assists (`player_assists`), Rebounds
+(`player_rebounds`), and Made Threes (`player_threes`) are explicitly enabled.
+Straight-bet prices must fall between
 -115 and -195, inclusive, with $25–$30 core unit sizing. Legs below -195 and down to -265 are parlay-only:
 they require at least a 68% model hit probability; any available point spread
 must have an absolute value below 11.5. An unknown spread does not
 block an otherwise qualifying alternate; it does not establish that a game is
 competitive. Always check the line and odds before placing a bet.
 
-PRA, Alt PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games
+PRA, Assists, and Rebounds require at least 28.0 season MPG, 15 games
 played, and 22.0 season PRA per game, calculated from available season box
-scores. Prior-season count and usage percentage are not required. Pure Points
-props are excluded from both individual plays and parlay legs.
+scores. Prior-season count and usage percentage are not required. Points may
+qualify as straight plays with the 26-minute projected floor, but remain
+excluded from parlay legs.
 
 Made Threes props require at least 5.5 season 3PA/game and 34% season
 3P%, calculated from season makes and attempts.
@@ -133,12 +145,21 @@ Ranking combines hit chance, projection cushion divided by line, pace, team
 total, and season role. The role boost applies to Alt PRA, Assists, and
 Rebounds when the 28 MPG, 15 games, and 22 PRA thresholds are met; no usage
 percentage or experience is inferred from that role.
-The full individual table retains straight-bet qualifying markets, ordered by
-ranking; parlay-only legs are shown only as ring legs. Hit Estimate is an
-uncalibrated normal-model probability, not a guarantee.
+The individual table shows evaluated PLAY and PASS props in ascending tip-off
+order with Team, full Matchup, L10, exact player-market historical W-L, and
+reason. Best Straight Play of the Slate selects a TOP PRIORITY straight play
+priced at -150 or better. The watchlist includes Jamal Murray — 3PM, Duncan
+Robinson — 3PM, Cooper Flagg — PRA, LaMelo Ball — PRA, Austin Reaves — PRA,
+Jayson Tatum — PRA / 3PM, and other player-markets with at least four graded
+plays and a 70% hit rate. Hit estimates are uncalibrated normal-model
+probabilities, not guarantees.
 
 The log preserves a selection once its game starts and grades completed games
-against the final box score. The audit reports live odds availability and the
+against the final box score. Both PLAY and PASS evaluations are recorded and
+graded; the JSON export contains the evaluated slate. Parlay tickets allow no
+more than one player per team and are ordered by tip-off time. The report
+includes a PLAY/PASS scorecard, best straight play, and key player-market
+watchlist. The audit reports live odds availability and the
 API credit headers when supplied by The Odds API. Odds, schedules, injuries,
 and results can change; consult the sportsbook and official sources. The next
 active-slate report is the live verification point. Season logs and live odds
