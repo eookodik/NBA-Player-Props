@@ -936,7 +936,7 @@ def project_player_prop(
     cushion = (
         projection_value - selected_line if projection_value is not None else None
     )
-    tier = str(offer["tier"]) if offer else None
+    tier = offer["tier"] if offer else None
     raw_unit_edge = (
         _number(offer["raw_unit_edge"], "raw_unit_edge") if offer else None
     )

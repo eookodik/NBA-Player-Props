@@ -248,6 +248,8 @@ class ProjectionTests(unittest.TestCase):
         self.assertLess(projection.raw_unit_edge, 0)
         self.assertFalse(projection.eligible)
         self.assertLess(projection.edge, 0)
+        self.assertIsNone(projection.tier)
+        self.assertIn("EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD", projection.reasons)
 
     def test_exact_cushion_boundary_is_inclusive(self):
         for market, (minimum_line, strong, top) in STAT_THRESHOLDS.items():

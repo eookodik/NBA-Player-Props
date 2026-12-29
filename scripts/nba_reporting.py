@@ -763,9 +763,11 @@ def _market_tag(row: Mapping[str, Any]) -> str:
 
 
 def _pick(row: Mapping[str, Any]) -> str:
+    odds = _numeric(row.get("odds"))
+    price = f"{odds:+g}" if odds is not None else "Unavailable"
     return (
         f"{_display_market(row.get('market'))} {_text(row.get('side') or 'over').title()} "
-        f"{_display_value(row.get('line'))} ({_market_tag(row)}) / {_text(row.get('odds'))}"
+        f"{_display_value(row.get('line'))} ({_market_tag(row)}) / {price}"
     )
 
 
