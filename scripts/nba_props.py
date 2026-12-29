@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 LOG_PATH = ROOT / "results" / "history_log.csv"
 LEGACY_LOG_PATH = ROOT / "data" / "daily_props_log.csv"
 REPORT_PATH = ROOT / "results" / "README.md"
+FULL_AUDIT_PATH = ROOT / "results" / "full_audit.md"
 DAILY_SLATE_PATH = ROOT / "results" / "daily_slate.json"
 EASTERN = ZoneInfo("America/New_York")
 MARKETS = {
@@ -747,6 +748,7 @@ def _publish(
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     log_stage = LOG_PATH.with_name(f".{LOG_PATH.name}.{os.getpid()}.stage")
     report_stage = REPORT_PATH.with_name(f".{REPORT_PATH.name}.{os.getpid()}.stage")
+    audit_stage = FULL_AUDIT_PATH.with_name(f".{FULL_AUDIT_PATH.name}.{os.getpid()}.stage")
     json_stage = DAILY_SLATE_PATH.with_name(f".{DAILY_SLATE_PATH.name}.{os.getpid()}.stage")
     try:
         if LOG_PATH.exists():
@@ -780,8 +782,13 @@ def _publish(
             evaluations, parlays=tickets, api_audit=audit, generated_at=now,
             history=history, watchlist=watchlist,
         )
+        full_audit = nba_reporting.generate_full_audit_report(
+            evaluations, watchlist=watchlist, api_audit=audit, generated_at=now,
+        )
         with report_stage.open("x", encoding="utf-8") as handle:
             handle.write(report)
+        with audit_stage.open("x", encoding="utf-8") as handle:
+            handle.write(full_audit)
         with json_stage.open("x", encoding="utf-8") as handle:
             json.dump(
                 {
@@ -797,10 +804,12 @@ def _publish(
             handle.write("\n")
         os.replace(log_stage, LOG_PATH)
         os.replace(report_stage, REPORT_PATH)
+        os.replace(audit_stage, FULL_AUDIT_PATH)
         os.replace(json_stage, DAILY_SLATE_PATH)
     finally:
         log_stage.unlink(missing_ok=True)
         report_stage.unlink(missing_ok=True)
+        audit_stage.unlink(missing_ok=True)
         json_stage.unlink(missing_ok=True)
 
 

@@ -13,9 +13,13 @@ Install dependencies with `python -m pip install -r requirements.txt`, set
 The workflow uses the GitHub Actions secret of the same name. It runs at 11 AM,
 5 PM, and 8:15 PM America/New_York, including daylight-saving changes, and can
 also be started manually. The report is `results/README.md`, the current slate
-export is `results/daily_slate.json`, and persistent graded history is
-`results/history_log.csv`. The previous `data/daily_props_log.csv` is imported
+export is `results/daily_slate.json`, persistent graded history is
+`results/history_log.csv`, and full evaluations are written to
+`results/full_audit.md`. The previous `data/daily_props_log.csv` is imported
 when the new history file is first created.
+
+The concise slate summary is `results/README.md`; methodology and qualification
+rules are documented in [`docs/RULES.md`](docs/RULES.md).
 
 ## Projections and qualification
 
@@ -144,29 +148,17 @@ requires all three components.
 Ranking combines hit chance, projection cushion divided by line, pace, team
 total, and season role. The role boost applies to Alt PRA, Assists, and
 Rebounds when the 28 MPG, 15 games, and 22 PRA thresholds are met; no usage
-percentage or experience is inferred from that role.
-The individual table shows evaluated PLAY and PASS props in ascending tip-off
-order with Team, full Matchup, L10, exact player-market historical W-L, and
-reason. Best Straight Play of the Slate selects a TOP PRIORITY straight play
-priced at -150 or better. The watchlist includes Jamal Murray — 3PM, Duncan
-Robinson — 3PM, Cooper Flagg — PRA, LaMelo Ball — PRA, Austin Reaves — PRA,
-Jayson Tatum — PRA / 3PM, and other player-markets with at least four graded
-plays and a 70% hit rate. Hit estimates are uncalibrated normal-model
-probabilities, not guarantees.
+percentage or experience is inferred from that role. Hit estimates are
+uncalibrated normal-model probabilities, not guarantees.
 
 The log preserves a selection once its game starts and grades completed games
 against the final box score. Both PLAY and PASS evaluations are recorded and
-graded; the JSON export contains the evaluated slate. Parlay tickets allow no
-more than one player per team and are ordered by tip-off time. The report
-includes a PLAY/PASS scorecard, best straight play, and key player-market
-watchlist. The audit reports live odds availability and the
-API credit headers when supplied by The Odds API. Odds, schedules, injuries,
-and results can change; consult the sportsbook and official sources. The next
-active-slate report is the live verification point. Season logs and live odds
-can be unavailable or delayed.
-
-The Live Odds & API Credit Audit includes selection exclusions by player and
-market, including unavailable season history, missing PRA matchup components,
-price/cushion/model gates, and ring-only hit-rate, injury, or rest gates.
-Stars are not exempt from quality cutoffs; their exclusions are visible rather
-than silently removed. Players without any offered market cannot be evaluated.
+graded; the JSON export contains all evaluated lines. `results/README.md`
+shows the scorecard, one best eligible PLAY line per player, best straight
+play, compact tracked-player watchlist, and zero-overlap tickets. PASS
+evaluations, alternate lines, and provider/selection audit details live in
+`results/full_audit.md`. Methodology and all qualification rules are in
+[`docs/RULES.md`](docs/RULES.md). Parlay tickets allow no more than one player
+per team and are ordered by tip-off time. Odds, schedules, injuries, and
+results can change; consult the sportsbook and official sources. Season logs
+and live odds can be unavailable or delayed.

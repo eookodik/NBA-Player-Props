@@ -70,10 +70,12 @@ class PropsIntegrationTests(unittest.TestCase):
         self.directory.mkdir()
         self.log = self.directory / "log.csv"
         self.report = self.directory / "report.md"
+        self.audit = self.directory / "full_audit.md"
         self.daily_slate = self.directory / "daily_slate.json"
         self.patches = [
             patch.object(nba_props, "LOG_PATH", self.log),
             patch.object(nba_props, "REPORT_PATH", self.report),
+            patch.object(nba_props, "FULL_AUDIT_PATH", self.audit),
             patch.object(nba_props, "DAILY_SLATE_PATH", self.daily_slate),
             patch.dict(os.environ, {"ODDS_API_KEY": "test-key"}),
         ]
@@ -191,8 +193,8 @@ class PropsIntegrationTests(unittest.TestCase):
         result, _ = self.run_pipeline(day, data)
         self.assertEqual(result, 0)
         report = self.report.read_text(encoding="utf-8")
-        self.assertIn("Test Player", report.split("## Live Odds & API Credit Audit")[0])
-        self.assertIn("| PASS | Live injury status could not be verified.", report)
+        self.assertNotIn("Test Player", report)
+        self.assertIn("Test Player", self.audit.read_text(encoding="utf-8"))
 
     def test_empty_slate_and_failed_odds_are_nonfatal(self):
         _, day, data = slate_fixture()
@@ -282,7 +284,7 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertIn("Player 13", report)
         self.assertIn("Core Parlay Ring ($5.00)", report)
         self.assertNotIn("6-Leg Lotto", report)
-        self.assertIn("| Start ET | Team | Matchup | Player | Pick / Odds | Proj | L10 | Model W-L | Edge | Win % | Tier | Decision | Reason |", report)
+        self.assertIn("| Start ET | Team | Matchup | Player | Pick / Odds | Proj | L10 | Model W-L | Edge | Win % | Tier | Reason |", report)
 
     def test_boxscore_rows_do_not_duplicate_season_history(self):
         now, _, data = slate_fixture()
@@ -340,9 +342,13 @@ class PropsIntegrationTests(unittest.TestCase):
         report = nba_props.nba_reporting.generate_markdown_report(
             picks, parlays=tickets, generated_at=now,
         )
-        ring, individual = report.split("## Top Individual NBA Prop Plays")
-        self.assertIn("| AAA | BBB @ AAA | Test Player |", ring)
+        ring = report.split("## Zero-Overlap Parlay Tickets")[1]
+        individual = report.split("## Actionable Individual NBA Prop Plays")[1].split(
+            "## Key Player & Market Watchlist"
+        )[0]
         self.assertIn("| AAA | BBB @ AAA | Test Player |", individual)
+        self.assertIn("| CCC | BBB @ CCC | Other Starter |", individual)
+        self.assertIn("| AAA | BBB @ AAA | Test Player |", ring)
         self.assertIn("| CCC | BBB @ CCC | Other Starter |", ring)
         self.assertIn("| CCC | BBB @ CCC | Other Starter |", individual)
 
@@ -361,7 +367,9 @@ class PropsIntegrationTests(unittest.TestCase):
         report = nba_props.nba_reporting.generate_markdown_report(
             [], api_audit=audit, generated_at=now,
         )
-        audit_section = report.split("## Live Odds & API Credit Audit")[1]
+        audit_section = nba_props.nba_reporting.generate_full_audit_report(
+            [], api_audit=audit, generated_at=now,
+        )
         self.assertIn("Cooper Flagg", audit_section)
         self.assertIn("SEASON_ROLE_NOT_QUALIFIED", audit_section)
         self.assertIn("player_pra", audit_section)
@@ -432,6 +440,7 @@ class PropsIntegrationTests(unittest.TestCase):
         exported = json.loads(self.daily_slate.read_text(encoding="utf-8"))
         decisions = {row["player"]: row["decision"] for row in exported["props"]}
         self.assertEqual(decisions, {"Test Player": "PASS", "Second Player": "PLAY"})
+        self.assertIn("Test Player", self.audit.read_text(encoding="utf-8"))
         with self.log.open(newline="", encoding="utf-8") as handle:
             reader = csv.DictReader(handle)
             fields = set(reader.fieldnames or ())
@@ -464,6 +473,10 @@ class PropsIntegrationTests(unittest.TestCase):
             {row["line"] for row in exported["props"]},
             {30.5, 40.5},
         )
+        audit_text = self.audit.read_text(encoding="utf-8")
+        self.assertIn("30.5", audit_text)
+        self.assertIn("40.5", audit_text)
+        self.assertIn("Test Player", audit_text)
         before_tip = nba_props.nba_reporting.read_log(self.log)
         line_30 = next(row for row in before_tip if row["line"] == "30.5")
         self.assertEqual(
