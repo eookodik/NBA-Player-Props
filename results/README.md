@@ -1,6 +1,6 @@
 # NBA Player Props
 
-_Generated Dec 28, 2026 8:08 PM ET_
+_Generated Dec 28, 2026 9:29 PM ET_
 
 ## PLAY vs. PASS Performance Scorecard
 
@@ -13,7 +13,7 @@ _Generated Dec 28, 2026 8:08 PM ET_
 
 | Start ET | Team | Matchup | Player | Pick / Odds | Proj | L10 | Win % | Reason |
 |---|---|---|---|---|---:|---:|---:|---|
-| 10:30 PM ET | DEN | MIN @ DEN | Nikola Jokic | Assists Over 8.5 / -148.0 | 10.4 | 7/10 | 76.9% | Qualified by projection and L10 gates. |
+| 10:30 PM ET | DEN | MIN @ DEN | Julian Strawther | Rebounds Over 2.5 (Main) / -142 | 3.42 | 7/10 | 71.0% | Meets the projection probability and edge thresholds. |
 
 ## Actionable Individual NBA Prop Plays
 
@@ -21,23 +21,28 @@ _PLAY only · best valid-odds line per player · chronological by Start ET._
 
 | Start ET | Team | Matchup | Player | Pick / Odds | Proj | L10 | Model W-L | Edge | Win % | Tier | Reason |
 |---|---|---|---|---|---:|---:|---|---:|---:|---|---|
-| 9:00 PM ET | PHX | GSW @ PHX | Devin Booker | Points Over 25.5 / -260.0 | 31.66 | 8/10 | 2-1 (67%) | 6.16 | 75.5% | TOP PRIORITY | Qualified by projection and L10 gates. |
-| 9:00 PM ET | GSW | GSW @ PHX | Yaxel Lendeborg | Rebounds Over 5.5 / -235.0 | 7.06 | 7/10 | New | 1.56 | 72.1% | STRONG LEAN | Qualified by projection and L10 gates. |
-| 10:30 PM ET | DEN | MIN @ DEN | Jamal Murray | Assists Over 4.5 / -230.0 | 6.11 | 7/10 | 2-0 (100%) | 1.61 | 73.9% | STRONG LEAN | Qualified by projection and L10 gates. |
-| 10:30 PM ET | DEN | MIN @ DEN | Nikola Jokic | Assists Over 7.5 / -245.0 | 10.4 | 7/10 | 1-1 (50%) | 2.9 | 86.9% | TOP PRIORITY | Qualified by projection and L10 gates. |
+| 10:30 PM ET | DEN | MIN @ DEN | Cameron Johnson | Rebounds Over 2.5 (Alt) / -275 | 3.73 | 9/10 | New | +3.4% | 76.7% | STRONG LEAN | Meets the projection probability and edge thresholds. |
+| 10:30 PM ET | DEN | MIN @ DEN | Derrick Jones Jr. | Rebounds Over 4.5 (Main) / -125 | 5.27 | 5/10 | New | +7.4% | 62.9% | TOP PRIORITY | Meets the projection probability and edge thresholds. |
+| 10:30 PM ET | DEN | MIN @ DEN | Jamal Murray | Made Threes Over 2.5 (Main) / -154 | 3.66 | 6/10 | 2-0 (100%) | +7.8% | 68.4% | TOP PRIORITY | Meets the projection probability and edge thresholds. |
+| 10:30 PM ET | DEN | MIN @ DEN | Julian Strawther | Rebounds Over 2.5 (Main) / -142 | 3.42 | 7/10 | New | +12.3% | 71.0% | TOP PRIORITY | Meets the projection probability and edge thresholds. |
+| 10:30 PM ET | DEN | MIN @ DEN | Kris Dunn | Assists Over 2.5 (Alt) / -200 | 3.85 | 7/10 | New | +9.6% | 76.3% | TOP PRIORITY | Meets the projection probability and edge thresholds. |
+| 10:30 PM ET | DEN | MIN @ DEN | Nikola Jokic | Assists Over 7.5 (Alt) / -250 | 9.92 | 7/10 | 1-1 (50%) | +11.0% | 82.5% | TOP PRIORITY | Meets the projection probability and edge thresholds. |
+| 10:30 PM ET | MIN | MIN @ DEN | Rudy Gobert | Assists Over 1.5 (Alt) / -192 | 2.53 | 7/10 | New | +6.7% | 72.4% | TOP PRIORITY | Meets the projection probability and edge thresholds. |
 
 ## Key Player & Market Watchlist
 
-| Start ET | Team | Matchup | Player | Market status |
-|---|---|---|---|---|
-| 10:30 PM ET | DEN | MIN @ DEN | Jamal Murray | Made Threes: No qualifying play |
-| 10:30 PM ET | MIN | MIN @ DEN | LaMelo Ball | Points + Rebounds + Assists: No qualifying play |
+| Start ET | Team | Matchup | Player | Line (Main/Alt) / Odds | Proj | L10 | Season Avg | Edge | Win % | Decision / Reason |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---|
+| 10:30 PM ET | DEN | MIN @ DEN | Jamal Murray | Made Threes Over 2.5 (Main) / -154 | 3.66 | 6/10 | 3 | +7.8% | 68.4% | PLAY: Meets the projection probability and edge thresholds. |
+| 10:30 PM ET | MIN | MIN @ DEN | LaMelo Ball | Points + Rebounds + Assists Over 59.5 (Alt) / +5000 | 29.91 | 0/10 | 28.3 | -1.9% | 0.1% | PASS: Probability or edge is below the PLAY thresholds. |
 
 ## Zero-Overlap Parlay Tickets
 
 ### Core Parlay Ring ($5.00)
 
+Combined odds: +174
+
 | Start ET | Team | Matchup | Player | Pick | Odds |
 |---|---|---|---|---|---:|
-
-Unavailable: fewer than 2 qualifying unique players or no 2–3-leg combination falls within +160 to +420.
+| 10:30 PM ET | DEN | MIN @ DEN | Julian Strawther | Assists Over 1.5 (Alt) | -125.0 |
+| 10:30 PM ET | MIN | MIN @ DEN | Rudy Gobert | Assists Over 1.5 (Alt) | -192.0 |

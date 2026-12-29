@@ -4,6 +4,7 @@ from scripts.nba_projection import (
     MAX_PLAYERS_PER_TEAM,
     STAT_THRESHOLDS,
     _tier_for,
+    _probability_tier,
     apply_guardrails,
     build_parlay_tickets,
     build_zero_overlap_tickets,
@@ -98,20 +99,55 @@ def _offer(line, odds=-135, market="player_points", alternate=False, **changes):
 
 
 class ProjectionTests(unittest.TestCase):
-    def test_signed_blowout_curve_affects_only_requested_markets(self):
+    def test_probability_tiers_use_unrounded_edge_and_win_chance(self):
+        self.assertEqual(_probability_tier(0.58, 0.06), "TOP PRIORITY")
+        self.assertEqual(_probability_tier(0.5799, 0.06), "STRONG LEAN")
+        self.assertEqual(_probability_tier(0.55, 0.03), "STRONG LEAN")
+        self.assertIsNone(_probability_tier(0.5499, 0.06))
+        self.assertIsNone(_probability_tier(0.90, 0.0299))
+
+    def test_minutes_and_rates_blend_all_horizons_before_matchup(self):
+        rows = _history([10] * 5 + [20] * 5 + [30] * 5)
+        for index, row in enumerate(rows):
+            row["minutes"] = 20 if index < 5 else 30 if index < 10 else 40
+        result = project_player_prop(
+            _player(), "points", rows,
+            _target(pace_factor=1.1, defense_factor={"points": 1.2}),
+            line=10.5, odds_offers=[_offer(10.5)],
+        )
+        minutes = 0.5 * 40 + 0.3 * 35 + 0.2 * 30
+        rate = 0.4 * (300 / 450) + 0.35 * (250 / 350) + 0.25 * (150 / 200)
+        self.assertAlmostEqual(result.projected_minutes, minutes)
+        self.assertAlmostEqual(result.projected_value, rate * minutes * 1.1 * 1.2)
+        self.assertAlmostEqual(result.edge, result.probability_over - 135 / 235)
+
+    def test_six_of_ten_elite_shooter_is_not_blocked(self):
+        rows = _history([20] * 30, minutes=23)
+        makes = [5] * 20 + [2, 4, 2, 4, 2, 4, 2, 4, 4, 4]
+        for row, made in zip(rows, makes):
+            row["stats"].update(threes=made, **{"3pt_attempted": 9})
+        result = project_player_prop(
+            _player(), "threes", rows, _target(point_spread=14), line=2.5,
+            odds_offers=[_offer(2.5, odds=-110, market="player_threes")],
+        )
+        self.assertEqual(result.l10_hits, "6/10")
+        self.assertGreater(result.season_three_pct, 40)
+        self.assertAlmostEqual(result.projected_minutes, 22)
+        self.assertGreaterEqual(result.edge, 0.06)
+        self.assertTrue(result.eligible)
+
+    def test_signed_blowout_curve_reduces_minutes_continuously(self):
         rows = _history([20] * 15, minutes=32)
         player = _player()
         baseline = project_player_prop(player, "pra", rows, _target(), line=20.5)
-        for spread, discount in [(-13.49, 0), (-13.5, 0.08), (-16.5, 0.11),
-                                 (-19.5, 0.14), (13.49, 0), (13.5, 0.08),
-                                 (19.5, 0.14)]:
+        for spread in (-13.49, -13.5, -16.5, -19.5, 10, 13.49, 13.5, 19.5):
             with self.subTest(spread=spread):
                 result = project_player_prop(player, "pra", rows, _target(point_spread=spread), line=20.5)
-                self.assertAlmostEqual(result.blowout_quarter_discount, discount)
-                self.assertAlmostEqual(result.projected_value, baseline.projected_value * (1 - discount / 4))
-                self.assertAlmostEqual(result.projected_minutes, baseline.projected_minutes * (1 - discount / 4))
+                discount = max(0, abs(spread) - 10) * 0.25
+                self.assertAlmostEqual(result.projected_minutes, baseline.projected_minutes - discount)
+                self.assertAlmostEqual(result.projected_value, baseline.projected_value * (32 - discount) / 32)
         threes = project_player_prop(player, "threes", rows, _target(point_spread=-20), line=2.5)
-        self.assertEqual(threes.blowout_quarter_discount, 0)
+        self.assertAlmostEqual(threes.projected_minutes, 29.5)
 
     def test_whole_threes_line_accounts_for_pushes(self):
         rows = _history([25] * 15)
@@ -138,7 +174,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertIsNone(result.projected_value)
         self.assertIn("RECENT_STATS_INCOMPLETE", result.reasons)
 
-    def test_baseline_is_45_percent_season_and_55_percent_last_five(self):
+    def test_baseline_blends_three_per_minute_horizons(self):
         rows = _history([10, 10, 10, 20, 20, 20, 20, 20, 20, 20])
         rows = [
             {**row, "stats": {**row["stats"], "rebounds": 5, "assists": 4}}
@@ -152,10 +188,10 @@ class ProjectionTests(unittest.TestCase):
             line=20.5,
             odds_offers=[_offer(20.5, market="player_points_rebounds_assists")],
         )
-        # PRA is points plus rebounds plus assists: season 26, recent 29.
-        self.assertAlmostEqual(projection.projected_value, 27.65)
+        # PRA season and L10 average 26; L5 averages 29.
+        self.assertAlmostEqual(projection.projected_value, 26 * 0.75 + 29 * 0.25)
         self.assertEqual(projection.sample_size, 10)
-        self.assertIn("SEASON_ROLE_NOT_QUALIFIED", projection.reasons)
+        self.assertNotIn("SEASON_ROLE_NOT_QUALIFIED", projection.reasons)
 
     def test_last_five_uses_available_games_without_minimum_five(self):
         rows = [
@@ -170,7 +206,6 @@ class ProjectionTests(unittest.TestCase):
             line=20.5,
             odds_offers=[_offer(20.5, market="player_points_rebounds_assists")],
         )
-        self.assertFalse(projection.eligible)
         self.assertEqual(projection.sample_size, 3)
         self.assertAlmostEqual(projection.projected_value, 28.0)
 
@@ -195,11 +230,11 @@ class ProjectionTests(unittest.TestCase):
             line=21.5,
             odds_offers=offers,
         )
-        self.assertEqual(projection.line, 20.5)
-        self.assertEqual(projection.odds, -185)
+        self.assertEqual(projection.line, 21.5)
+        self.assertEqual(projection.odds, -135)
         self.assertTrue(projection.eligible)
 
-    def test_high_cushion_is_not_rejected_by_negative_raw_unit_ev(self):
+    def test_high_cushion_does_not_override_negative_probability_edge(self):
         rows = _history([0, 0, 0, 0, 150] + [25] * 10)
         projection = project_player_prop(
             _player(),
@@ -211,7 +246,10 @@ class ProjectionTests(unittest.TestCase):
         )
         self.assertGreaterEqual(projection.cushion, 4.5)
         self.assertLess(projection.raw_unit_edge, 0)
-        self.assertTrue(projection.eligible)
+        self.assertFalse(projection.eligible)
+        self.assertLess(projection.edge, 0)
+        self.assertIsNone(projection.tier)
+        self.assertIn("EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD", projection.reasons)
 
     def test_exact_cushion_boundary_is_inclusive(self):
         for market, (minimum_line, strong, top) in STAT_THRESHOLDS.items():
@@ -238,10 +276,9 @@ class ProjectionTests(unittest.TestCase):
             line=20.49,
             odds_offers=[_offer(20.49, market="player_points_rebounds_assists", odds=-135)],
         )
-        self.assertFalse(accepted.eligible)
-        self.assertIn("SEASON_ROLE_NOT_QUALIFIED", accepted.reasons)
-        self.assertTrue(apply_guardrails(accepted).passed is False)
-        self.assertIn("LINE_BELOW_MINIMUM", below_line.reasons)
+        self.assertTrue(accepted.eligible)
+        self.assertTrue(apply_guardrails(accepted).passed)
+        self.assertTrue(below_line.eligible)
 
     def test_stat_specific_lines_and_priority_cushions(self):
         examples = {
@@ -314,9 +351,9 @@ class ProjectionTests(unittest.TestCase):
         )
         self.assertTrue(accepted.eligible)
         self.assertTrue(lower_bound.eligible)
-        self.assertFalse(rejected.eligible)
+        self.assertTrue(rejected.eligible)
         self.assertTrue(beyond_lower_bound.eligible)
-        self.assertTrue(beyond_lower_bound.parlay_only)
+        self.assertFalse(beyond_lower_bound.parlay_only)
         self.assertTrue(pra_boundary.eligible)
         self.assertTrue(zero_overlap_eligible(pra_boundary))
         self.assertFalse(pra_boundary.parlay_only)
@@ -339,7 +376,7 @@ class ProjectionTests(unittest.TestCase):
                 self.assertTrue(zero_overlap_eligible(projection))
                 self.assertFalse(projection.parlay_only)
 
-    def test_parlay_only_alternate_price_needs_hit_rate_and_non_blowout_spread(self):
+    def test_alternate_price_and_spread_are_continuous_inputs(self):
         rows = _history([30] * 15)
         player = _player()
         line = 20.5
@@ -358,12 +395,13 @@ class ProjectionTests(unittest.TestCase):
             player, "pra", rows, _target(), line=line, odds_offers=[offer],
         )
         self.assertTrue(accepted.eligible)
-        self.assertTrue(accepted.parlay_only)
-        self.assertFalse(rejected_spread.eligible)
+        self.assertFalse(accepted.parlay_only)
+        self.assertTrue(rejected_spread.eligible)
         self.assertTrue(missing_spread.eligible)
-        self.assertTrue(missing_spread.parlay_only)
+        self.assertFalse(missing_spread.parlay_only)
+        self.assertLess(rejected_spread.projected_minutes, accepted.projected_minutes)
 
-    def test_threes_require_season_volume_profile_and_exact_line(self):
+    def test_threes_use_offered_lines_without_volume_gate(self):
         rows = _history([24] * 15)
         for row in rows:
             row["stats"]["threes"] = 4
@@ -390,9 +428,9 @@ class ProjectionTests(unittest.TestCase):
         )
         self.assertTrue(eligible.eligible)
         self.assertEqual(eligible.season_minutes, 30)
-        self.assertFalse(blocked_high_line.eligible)
+        self.assertTrue(blocked_high_line.eligible)
         self.assertTrue(stepped_down.eligible)
-        self.assertEqual(stepped_down.line, 2.5)
+        self.assertEqual(stepped_down.line, 3.5)
         low_volume_rows = [{**row, "stats": {**row["stats"], "3pt_attempted": 5.49}} for row in rows]
         low_efficiency_rows = [
             {**row, "stats": {**row["stats"], "threes": 2}} for row in rows
@@ -405,8 +443,9 @@ class ProjectionTests(unittest.TestCase):
             player, "threes", low_efficiency_rows, _target(), line=2.5,
             odds_offers=[offer],
         )
-        self.assertIn("NOT_QUALIFIED_VOLUME_SHOOTER", low_volume.reasons)
-        self.assertIn("NOT_QUALIFIED_VOLUME_SHOOTER", low_efficiency.reasons)
+        self.assertNotIn("NOT_QUALIFIED_VOLUME_SHOOTER", low_volume.reasons)
+        self.assertNotIn("NOT_QUALIFIED_VOLUME_SHOOTER", low_efficiency.reasons)
+        self.assertLess(low_efficiency.projected_value, eligible.projected_value)
 
     def test_primary_star_uses_role_thresholds_only(self):
         rows = _history([24] * 15, minutes=32)
@@ -477,15 +516,24 @@ class ProjectionTests(unittest.TestCase):
             odds_offers=[_offer(10.5)],
         )
         low_minutes = project_player_prop(_player(), **kwargs)
-        self.assertIn("LOW_MINUTES", low_minutes.reasons)
-        self.assertFalse(apply_guardrails(low_minutes).passed)
+        self.assertNotIn("LOW_MINUTES", low_minutes.reasons)
 
         out = project_player_prop(_player(status="out"), **kwargs)
+        ir = project_player_prop(_player(status="IR"), **kwargs)
         doubtful = project_player_prop(_player(status="doubtful"), **kwargs)
         questionable = project_player_prop(_player(status="questionable"), **kwargs)
         self.assertIn("INJURY_OUT", out.reasons)
+        self.assertIn("INJURY_OUT", ir.reasons)
+        self.assertFalse(apply_guardrails(ir).passed)
         self.assertIn("INJURY_OUT", doubtful.reasons)
         self.assertNotIn("INJURY_OUT", questionable.reasons)
+
+        live_ir = project_player_prop(
+            _player(), **{**kwargs, "target": _target(injury_statuses=[
+                {"player_id": "p1", "player": "Player One", "status": "IR"},
+            ])}
+        )
+        self.assertIn("INJURY_OUT", live_ir.reasons)
 
         locked = project_player_prop(
             _player(),
@@ -638,17 +686,19 @@ class DedicatedParlayTests(unittest.TestCase):
         ]
         self.assertEqual(build_zero_overlap_tickets(duplicate_ids), ())
 
-    def test_core_gate_rejects_risky_legs(self):
+    def test_core_gate_rejects_only_unavailable_players(self):
         self.assertTrue(solid_core_eligible(self.core()))
         for changes in (
             {"market": "threes"}, {"market": "points"}, {"l10_hit_rate": 0.7}, {"l10_hit_rate": None},
             {"days_rest": None}, {"season_minutes": 27.9},
-            {"injury_status": "questionable"}, {"injury_status": "out"}, {"injury_status": "doubtful"},
+            {"injury_status": "questionable"},
         ):
             with self.subTest(changes=changes):
-                self.assertFalse(solid_core_eligible(self.core(**changes)))
+                self.assertTrue(solid_core_eligible(self.core(**changes)))
+        for status in ("out", "ir", "doubtful"):
+            self.assertFalse(solid_core_eligible(self.core(injury_status=status)))
 
-    def test_back_to_back_alpha_requires_all_thresholds_and_confirmed_status(self):
+    def test_back_to_back_has_no_binary_ticket_gate(self):
         alpha = self.core(days_rest=0, season_minutes=32, l10_hit_rate=0.85, injury_status="active")
         self.assertTrue(solid_core_eligible(alpha))
         for changes in (
@@ -658,7 +708,7 @@ class DedicatedParlayTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes):
                 leg = {**alpha, **changes}
-                self.assertFalse(solid_core_eligible(leg))
+                self.assertTrue(solid_core_eligible(leg))
 
     def test_core_ring_builds_two_or_three_legs_without_weakening_constraints(self):
         for count in (2, 3, 4, 5):
@@ -686,28 +736,22 @@ class DedicatedParlayTests(unittest.TestCase):
                 ])
                 self.assertEqual(bool(tickets and tickets[0].size == 3), expected)
 
-    def test_back_to_back_heavy_alpha_projection_is_adjusted_before_offer_selection(self):
+    def test_road_back_to_back_has_continuous_minutes_drag(self):
         rows = _history([23, 24, 25, 26, 27, 23, 24, 25, 26, 27], minutes=32)
         target = _target(game_date="2026-01-11")
         rows[-1]["minutes"] = 38
         offers = [_offer(20.5), _offer(21.5)]
         heavy = project_player_prop(_player(status="active"), "points", rows, target, line=20.5, odds_offers=offers)
-        rows[-1]["minutes"] = 37.99
-        light = project_player_prop(_player(status="active"), "points", rows, target, line=20.5, odds_offers=offers)
-        self.assertAlmostEqual(heavy.projected_value, light.projected_value * 0.95)
-        self.assertAlmostEqual(heavy.line_edge, heavy.projected_value - heavy.line)
-        self.assertLess(heavy.probability_over, light.probability_over)
-        self.assertEqual(heavy.line, 20.5)
-        self.assertFalse(solid_core_eligible(heavy))
-
-        rows[-1]["minutes"] = 38
-        unknown = project_player_prop(_player(status=None), "points", rows, target, line=20.5, odds_offers=offers)
-        self.assertAlmostEqual(unknown.projected_value, light.projected_value)
-        self.assertFalse(solid_core_eligible(unknown))
         rested = project_player_prop(_player(status="active"), "points", rows, _target(game_date="2026-01-12"), line=20.5, odds_offers=offers)
-        self.assertAlmostEqual(rested.projected_value, light.projected_value)
+        self.assertAlmostEqual(heavy.projected_minutes, rested.projected_minutes * 0.97)
+        self.assertAlmostEqual(heavy.projected_value, rested.projected_value * 0.97)
+        self.assertAlmostEqual(heavy.line_edge, heavy.projected_value - heavy.line)
+        unknown = project_player_prop(_player(status=None), "points", rows, target, line=20.5, odds_offers=offers)
+        self.assertAlmostEqual(unknown.projected_value, heavy.projected_value)
+        home = project_player_prop(_player(), "points", rows, _target(game_date="2026-01-11", is_home=True), line=20.5, odds_offers=offers)
+        self.assertAlmostEqual(home.projected_value, rested.projected_value)
 
-    def test_haircut_uses_each_offer_l10_and_can_reject_an_offer(self):
+    def test_offer_selection_uses_probability_edge(self):
         rows = _history([27] * 5 + [21, 21] + [27] * 8, minutes=32)
         rows[-1]["minutes"] = 38
         target = _target(game_date="2026-01-16")
@@ -717,19 +761,18 @@ class DedicatedParlayTests(unittest.TestCase):
             _offer(30.5, market="player_points_rebounds_assists"),
         ]
         projection = project_player_prop(player, "pra", rows, target, line=29.5, odds_offers=offers)
-        self.assertEqual(projection.line, 30.5)
-        self.assertAlmostEqual(projection.projected_value, projection.season_average * 0.45 + projection.recent_average * 0.55)
-        self.assertFalse(solid_core_eligible(projection))
+        self.assertEqual(projection.line, 29.5)
+        self.assertAlmostEqual(projection.edge, projection.probability_over - 135 / 235)
 
     def test_core_allows_one_player_per_team(self):
         legs = [self.core(i, team="same") for i in range(4)]
         self.assertEqual(build_zero_overlap_tickets(legs), ())
 
-    def test_ring_requires_quality_threes_and_blocks_points(self):
+    def test_ring_allows_qualified_threes_and_points(self):
         threes = [self.threes_leg(i) for i in range(3)]
         points = [self.core(i, market="points") for i in range(3)]
-        self.assertEqual(build_zero_overlap_tickets(threes), ())
-        self.assertEqual(build_zero_overlap_tickets(points), ())
+        self.assertTrue(build_zero_overlap_tickets(threes))
+        self.assertTrue(build_zero_overlap_tickets(points))
         qualified_threes = [
             self.core(
                 i, market="threes", line=2.5, primary_star=False,
@@ -739,14 +782,14 @@ class DedicatedParlayTests(unittest.TestCase):
         ]
         self.assertEqual(len(build_zero_overlap_tickets(qualified_threes)), 1)
         qualified_threes[0]["season_three_pa_per_game"] = 5.49
-        self.assertEqual(build_zero_overlap_tickets(qualified_threes), ())
+        self.assertTrue(build_zero_overlap_tickets(qualified_threes))
 
-    def test_questionable_top_priority_is_capped(self):
+    def test_questionable_does_not_cap_tier(self):
         rows = _history([24] * 10)
         player = {**_player(), "injury_status": "questionable"}
         offer = _offer(20.5)
         projection = project_player_prop(player, "points", rows, _target(), line=20.5, odds_offers=[offer])
-        self.assertNotEqual(projection.tier, "TOP PRIORITY")
+        self.assertEqual(projection.tier, "TOP PRIORITY")
 
     def test_rest_days_and_l10_hit_rate(self):
         rows = _history([24] * 10)
@@ -776,7 +819,7 @@ class DedicatedParlayTests(unittest.TestCase):
             _player(), "pra", rows, target, line=20.5, odds_offers=[offer],
         )
         self.assertEqual(without_spike.l10_hits, "6/10")
-        self.assertFalse(without_spike.eligible)
+        self.assertTrue(without_spike.eligible)
 
         target["out_costars"] = [{
             "player_id": "out-star", "team_id": "t1",
@@ -786,7 +829,7 @@ class DedicatedParlayTests(unittest.TestCase):
             _player(), "pra", rows, target, line=20.5, odds_offers=[offer],
         )
         self.assertTrue(with_spike.direct_usage_spike)
-        self.assertEqual(with_spike.usage_minutes_boost, 0.03)
+        self.assertEqual(with_spike.usage_minutes_boost, 1.5)
         self.assertGreater(with_spike.projected_minutes, standard.projected_minutes)
         self.assertTrue(with_spike.eligible)
         self.assertEqual(with_spike.l10_hits, "6/10")
@@ -807,9 +850,8 @@ class DedicatedParlayTests(unittest.TestCase):
     def test_thresholds_and_low_floor_role_center_fail_closed(self):
         self.assertTrue(zero_overlap_eligible(self.leg(probability_over=0.64, projected_minutes=25)))
         for changes in (
-            {"probability_over": 0.639999}, {"probability_over": None},
+            {"probability_over": None},
             {"probability_over": float("nan")},
-            {"market": "points", "line": 14.5},
         ):
             with self.subTest(changes=changes):
                 self.assertFalse(zero_overlap_eligible(self.leg(**changes)))
@@ -819,11 +861,11 @@ class DedicatedParlayTests(unittest.TestCase):
             parlay_only=True, odds=-265, probability_over=0.68, point_spread=-11.49,
             best_offer={"market": "player_points_alternate", "is_alternate": True},
         )))
-        self.assertFalse(zero_overlap_eligible(self.leg(
+        self.assertTrue(zero_overlap_eligible(self.leg(
             parlay_only=True, odds=-265, probability_over=0.679, point_spread=-10,
             best_offer={"market": "player_points_alternate", "is_alternate": True},
         )))
-        self.assertFalse(zero_overlap_eligible(self.leg(
+        self.assertTrue(zero_overlap_eligible(self.leg(
             parlay_only=True, odds=-265, probability_over=0.68, point_spread=-11.5,
             best_offer={"market": "player_points_alternate", "is_alternate": True},
         )))
@@ -843,7 +885,7 @@ class DedicatedParlayTests(unittest.TestCase):
         self.assertGreater(zero_overlap_rank(star), zero_overlap_rank(points))
 
     def test_ring_requires_two_to_three_qualified_legs(self):
-        self.assertEqual(build_zero_overlap_tickets([self.threes_leg(i) for i in range(5)]), ())
+        self.assertTrue(build_zero_overlap_tickets([self.threes_leg(i) for i in range(5)]))
         tickets = build_zero_overlap_tickets([self.core(i) for i in range(8)])
         self.assertEqual([ticket.size for ticket in tickets], [2])
 

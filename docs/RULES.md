@@ -1,82 +1,61 @@
-# NBA Props Methodology and Rules
+# NBA Props Methodology
 
-This document holds the projection, qualification, and parlay rules. The
-mobile-facing `results/README.md` contains only the current slate summary;
-`results/full_audit.md` and `results/daily_slate.json` retain evaluated PLAY
-and PASS records.
+The pipeline uses offered FanDuel overs for Points, Rebounds, Assists, PRA and
+made threes. It never invents lines or prices. ESPN injuries are fetched live:
+Out, IR and Doubtful players are unavailable. A missing injury feed, required
+statistics, matchup input or price prevents a recommendation; started games
+are locked. Questionable players remain eligible but should be checked before
+tip-off.
 
-## Data and projection inputs
+## Projection
 
-Injuries and player game logs come directly from ESPN's public JSON APIs; the
-pipeline does not scrape HTML. ESPN season logs provide player statistics and
-recent game history. Completed game summaries provide pace and defensive
-allowances. Rosters help identify players missing from recent box scores.
-Incomplete logs are not treated as full-season samples.
+The baseline expected minutes are 50% last-five MPG, 30% last-ten MPG and
+20% season MPG. When fewer games exist, each horizon uses the available
+games. A confirmed Out teammate on the same team with at least 24 MPG or 24%
+usage adds 1.5 minutes plus 0.25 minutes per point above that threshold, up to
+4.5 total minutes across teammates. A further 2% per added minute boosts the
+beneficiary's per-minute production rate. These are opportunity heuristics,
+not observed on/off splits.
 
-Each statistic's baseline blends 45% of the season per-game average with 55%
-of the last five games' per-game average, using all available games when fewer
-than five exist. Missing stats in the last-five sample make that projection
-unavailable. The baseline is adjusted by opponent allowance versus league
-average, team pace versus league pace (capped at 0.85–1.15), and a fixed 1.02
-home factor.
+Absolute spreads above 10 reduce minutes by 0.25 per additional point. Road
+back-to-backs reduce the resulting minutes by 3%. Minutes cannot be negative.
+Missing spread or rest data does not imply a discount.
 
-PRA, Points, Rebounds, and Assists overs receive a fourth-quarter minutes and
-production discount for spreads of at least 13.5 points. The discount starts
-at 8% and caps at 14%; a prop that no longer meets its edge threshold is
-blocked. PRA and Points require 26 projected minutes; Made Threes require 22.
+For each market, the sum of production divided by the sum of minutes is
+calculated for the season, last ten games and last five games. Their rates
+are blended 40%/35%/25%, multiplied by expected minutes and the injury rate
+factor, and then multiplied by projected game pace over league pace and
+an opponent defensive factor. PRA requires all three components.
+When available, opponent three-point attempts allowed are used for made
+threes; otherwise opponent made threes allowed is used. Other markets use
+opponent defensive rating (points allowed per 100 possessions) relative to
+the league when available, otherwise team-level allowances relative to the
+league. These are not position-specific splits; the defensive factors and
+estimated possession-based pace are proxies.
 
-## Injury and trend gates
+## Probability and decisions
 
-Out and Doubtful players are blocked. Questionable status is surfaced and
-kept off the Core Parlay Ring. A candidate needs ten complete recent games,
-at least 7/10 hits, and positive average margin over the line. The hit floor
-can be 6/10 only when a confirmed OUT teammate's complete ESPN log verifies
-at least 24% usage.
+The model applies a normal distribution with historical sample standard
+deviation around the adjusted projection. Integer-valued outcomes use a
+continuity correction and integer lines have a separate push probability.
+American odds are converted to implied probability; edge is win probability
+minus implied probability. TOP PRIORITY requires at least 6 percentage points
+of edge and 58% win probability. STRONG LEAN requires at least 3 points of
+edge and 55% win probability. Other lines are PASS. Thresholds use unrounded
+values. Historical hit rates and role are informational, not qualification
+gates. The normal model and zero-variance samples can produce overconfident
+estimates and are not guarantees.
 
-For PRA, Assists, and Rebounds, each confirmed OUT teammate with at least 15
-games, 28 MPG, and 22 PRA per game can add a 3% projection boost, capped at
-9%. Missing teammate history does not qualify. These boosts and the fixed
-home factor are heuristics, not fitted estimates.
+## Reports and grading
 
-Back-to-back players need explicit active status, 32+ MPG, and an 85%+ L10 hit
-rate for the Core Parlay Ring. A player with 38+ minutes the previous day gets
-a 5% projection haircut. Unknown active status does not count as confirmation.
+The slate report lists one best PLAY per player in tip-off order, and displays
+offered Main and Alt labels. Its watchlist includes the best offered line per
+tracked player and market, including PASS reasons; unavailable lines are not
+fabricated. All evaluated offered lines are retained in the full audit and
+daily JSON. The best straight play must be TOP PRIORITY at -165 or better.
 
-## Markets, prices, and role
-
-Only FanDuel overs in Points, PRA, Assists, Rebounds, and Made Threes are
-considered. Straight prices range from -115 through -195, inclusive. Prices
-down to -265 are parlay-only and require at least 68% model hit probability;
-an available spread must be under 11.5 points in absolute value.
-
-PRA, Assists, and Rebounds require at least 28 season MPG, 15 games played,
-and 22 season PRA per game. Points can qualify as straight plays but are not
-parlay legs. Made Threes require at least 5.5 season attempts per game and
-34% season accuracy; only offered lines from Over 2.5 through Over 3.0 are
-eligible. Over 3.0 pushes on exactly three makes. Lines and odds are never
-invented.
-
-The strong-lean and top-priority edge cushions are:
-
-| Market | Minimum line | Strong lean | Top priority |
-|---|---:|---:|---:|
-| Rebounds | 4.5 | 1.3 | 2.0 |
-| Assists | 3.5 | 1.2 | 1.8 |
-| Made Threes | 2.5–3.0 | 0.65 | 1.0 |
-| PRA | 20.5 | 4.0 | 6.0 |
-
-Thresholds use unrounded values. Model hit estimates are not guarantees.
-
-## Parlay construction and grading
-
-The Core Parlay Ring contains 2–3 unique players and has estimated combined
-odds from +160 through +420. Legs are limited to PRA, Rebounds, Assists, and
-qualifying Made Threes; each requires at least 68% model hit probability,
-positive edge, and 8/10 L10 hits. At most one player per team is allowed.
-Player identities are checked by normalized name and player ID. Ticket legs
-are ordered by tip-off time; combined prices are estimates and must be checked
-at the sportsbook.
-
-Recommendations are frozen after tip-off and graded from final box scores.
-Both PLAY and PASS evaluations, including alternate offered lines, remain in
-the full audit and daily JSON export. Missing final summaries defer grading.
+The Core Parlay Ring uses two or three eligible PLAYs, no repeated player or
+team, and estimated combined odds from +160 to +420. Legs are chronological.
+Recommendations freeze after tip-off and final box scores grade both PLAY and
+PASS records. Combined odds are estimates, not a quoted parlay price. Verify
+all prices, injury status and actual sportsbook availability before betting.

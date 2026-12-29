@@ -50,6 +50,25 @@ class ReportingTests(unittest.TestCase):
             **extra,
         }
 
+    def test_watchlist_shows_offered_pass_metrics_and_market_tag(self):
+        generated = datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+        passing = self._prediction(
+            "game", "Jamal Murray", "threes", line=2.5,
+            game_time="2026-12-20T19:00:00-05:00",
+            odds=-156, decision="PASS", tier="", is_alternate=True,
+            projection=2.9, season_average=3.1, l10_hits="6/10",
+            edge=-0.04, win_pct=0.57, reason="Edge below threshold.",
+        )
+        report = generate_markdown_report([passing], watchlist=[passing], generated_at=generated)
+        actionable = report.split("## Actionable Individual NBA Prop Plays")[1].split(
+            "## Key Player & Market Watchlist"
+        )[0]
+        self.assertNotIn("Jamal Murray", actionable)
+        watch = report.split("## Key Player & Market Watchlist")[1].split("## Zero-Overlap")[0]
+        self.assertIn("Over 2.5 (Alt) / -156", watch)
+        self.assertIn("2.9 | 6/10 | 3.1 | -4.0% | 57.0% | PASS: Edge below threshold.", watch)
+        self.assertNotIn("No qualifying play", watch)
+
     def test_selection_snapshot_is_immutable_after_tipoff(self):
         before_tip = datetime.fromisoformat("2027-01-01T17:00:00-05:00")
         after_tip = datetime.fromisoformat("2027-01-01T20:00:00-05:00")
@@ -357,7 +376,7 @@ class ReportingTests(unittest.TestCase):
 
         audit = generate_full_audit_report([first_line, alternate, rejected], generated_at=generated)
         self.assertIn("Rejected Player", audit)
-        self.assertIn("| 4.5 |", audit)
+        self.assertIn("| 4.5 (Main) |", audit)
         self.assertIn("30.5", audit)
         self.assertIn("| PASS |", audit)
 

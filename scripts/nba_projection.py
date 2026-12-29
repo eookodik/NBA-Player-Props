@@ -380,31 +380,37 @@ def _game_locked(status: Any, locked: Any = False) -> bool:
 
 
 def _injury_status(player: Mapping[str, Any], target: Mapping[str, Any]) -> str:
-    status: Any = player.get("injury_status") or player.get("status")
+    status: Any = None
+    statuses = target.get("injury_statuses") or target.get("injuries")
+    if isinstance(statuses, Mapping):
+        pid = player.get("player_id")
+        status = statuses.get(str(pid)) or statuses.get(player.get("player"))
+    elif isinstance(statuses, Sequence) and not isinstance(statuses, (str, bytes)):
+        for record in statuses:
+            if not isinstance(record, Mapping):
+                continue
+            same_id = (
+                player.get("player_id") is not None
+                and str(record.get("player_id")) == str(player.get("player_id"))
+            )
+            player_name = _key(player.get("player"))
+            same_name = (
+                bool(player_name)
+                and (not player.get("player_id") or not record.get("player_id"))
+                and _key(record.get("player")) == player_name
+            )
+            if same_id or same_name:
+                status = record.get("status") or record.get("injury_status")
+                break
     if not status:
-        statuses = target.get("injury_statuses") or target.get("injuries")
-        if isinstance(statuses, Mapping):
-            pid = player.get("player_id")
-            status = statuses.get(str(pid)) or statuses.get(player.get("player"))
-        elif isinstance(statuses, Sequence) and not isinstance(statuses, (str, bytes)):
-            for record in statuses:
-                if not isinstance(record, Mapping):
-                    continue
-                same_id = (
-                    player.get("player_id") is not None
-                    and str(record.get("player_id")) == str(player.get("player_id"))
-                )
-                same_name = _key(record.get("player")) == _key(player.get("player"))
-                if same_id or same_name:
-                    status = record.get("status") or record.get("injury_status")
-                    break
+        status = player.get("injury_status") or player.get("status")
     if isinstance(status, Mapping):
         status = status.get("status") or status.get("name")
     return _key(status or "unknown")
 
 
 def _bounded_pace_factor(value: float) -> float:
-    return min(MAX_PACE_FACTOR, max(MIN_PACE_FACTOR, value))
+    return value
 
 
 def _category_value(value: Any, market: str) -> Any:
@@ -428,6 +434,8 @@ def _matchup_factors(
     if direct_pace is not None:
         try:
             pace_factor = _bounded_pace_factor(_number(direct_pace, "pace_factor"))
+            if pace_factor <= 0:
+                raise ValueError
         except ValueError:
             pace_factor = None
             reasons.append("PACE_UNAVAILABLE")
@@ -454,6 +462,8 @@ def _matchup_factors(
                 )
                 / neutral_pace
             )
+            if pace_factor <= 0:
+                raise ValueError
         except ValueError:
             pace_factor = None
             reasons.append("PACE_UNAVAILABLE")
@@ -475,10 +485,10 @@ def _matchup_factors(
     allowance_available = target.get("defensive_allowance_available")
     if isinstance(allowance_available, Mapping):
         allowance_available = _category_value(allowance_available, market)
-    if allowance_available is False:
+    if allowance_available is False and direct_defense is None:
         defense_factor = None
         reasons.append("DEFENSIVE_ALLOWANCE_UNAVAILABLE")
-    else:
+    elif direct_defense is None:
         allowance = _category_value(target.get("defensive_allowance"), market)
         league_allowance = _category_value(
             target.get("league_defensive_allowance"), market
@@ -516,15 +526,13 @@ def _matchup_factors(
             home_factor = None
             reasons.append("HOME_AWAY_UNAVAILABLE")
         else:
-            home_factor = DEFAULT_HOME_FACTOR if bool(is_home) else 1.0
+            home_factor = 1.0
     if target.get("pace_stale"):
         pace_factor = None
         reasons.append("PACE_STALE")
     if target.get("defensive_allowance_stale"):
         defense_factor = None
         reasons.append("DEFENSIVE_ALLOWANCE_STALE")
-    if target.get("matchup_data_complete") is False:
-        reasons.append("MATCHUP_DATA_INCOMPLETE")
     return pace_factor, home_factor, defense_factor, tuple(dict.fromkeys(reasons))
 
 
@@ -540,6 +548,14 @@ def _tier_for(market: str, cushion: float) -> str | None:
     if cushion > top or isclose(cushion, top, rel_tol=1e-12, abs_tol=1e-12):
         return "TOP PRIORITY"
     if cushion > strong or isclose(cushion, strong, rel_tol=1e-12, abs_tol=1e-12):
+        return "STRONG LEAN"
+    return None
+
+
+def _probability_tier(probability: float, edge: float) -> str | None:
+    if edge >= 0.06 and probability >= 0.58:
+        return "TOP PRIORITY"
+    if edge >= 0.03 and probability >= 0.55:
         return "STRONG LEAN"
     return None
 
@@ -581,16 +597,20 @@ def _usage_percentage(player: Mapping[str, Any]) -> float | None:
 
 
 def _out_usage_minutes_boost(player: Mapping[str, Any], target: Mapping[str, Any]) -> float:
-    count = sum(
-        isinstance(teammate, Mapping)
-        and teammate.get("season_history_complete") is True
-        and player.get("team_id")
-        and str(teammate.get("team_id")) == str(player["team_id"])
-        and str(teammate.get("player_id") or "") != str(player.get("player_id") or "")
-        and (_usage_percentage(teammate) or 0) >= 24
-        for teammate in target.get("out_costars", ())
-    )
-    return min(0.09, 0.03 * count)
+    boost = 0.0
+    for teammate in target.get("out_costars", ()):
+        if not isinstance(teammate, Mapping) or not player.get("team_id"):
+            continue
+        if str(teammate.get("team_id")) != str(player["team_id"]):
+            continue
+        if str(teammate.get("player_id") or "") == str(player.get("player_id") or ""):
+            continue
+        minutes = [m for row in _history_rows(teammate) if (m := _minutes_value(row)) is not None and m > 0]
+        mpg = mean(minutes) if minutes else 0.0
+        usage = _usage_percentage(teammate) or 0.0
+        if mpg >= 24 or usage >= 24:
+            boost += 1.5 + min(3.0, max(0.0, mpg - 24, usage - 24) * 0.25)
+    return min(4.5, boost)
 
 
 def _out_costar_boost(player: Mapping[str, Any], target: Mapping[str, Any]) -> float:
@@ -623,11 +643,9 @@ def best_odds_offer(
     *,
     history_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any] | None:
-    """Choose the qualifying FanDuel over with the largest unrounded cushion."""
-    thresholds = _stat_thresholds(projection.market)
-    if thresholds is None or projection.projected_value is None:
+    """Choose the offered FanDuel over with the largest probability edge."""
+    if _stat_thresholds(projection.market) is None or projection.projected_value is None:
         return None
-    minimum_line, _, _ = thresholds
     candidates: list[tuple[float, float, dict[str, Any]]] = []
     for offer in offers:
         if _game_locked(
@@ -668,40 +686,19 @@ def best_odds_offer(
             odds = _number(offer.get("odds"), "offer odds")
         except ValueError:
             continue
-        if line < minimum_line and not isclose(
-            line, minimum_line, rel_tol=1e-12, abs_tol=1e-12
-        ):
-            continue
-        if _canonical_market(projection.market) == "threes" and not MIN_THREES_LINE <= line <= MAX_THREES_LINE:
-            continue
         if odds == 0:
             continue
-        hit_rate = _l10_hit_rate(history_rows, projection.market, line)
-        projected_value = _adjust_b2b_projection(projection, hit_rate)
+        projected_value = projection.projected_value
         cushion = projected_value - line
-        tier = _tier_for(projection.market, cushion)
-        if tier is None:
-            continue
         probability = _probability_over(
             (),
             line,
             projected_value,
             projection.standard_deviation,
         )
-        parlay_only = False
-        if MIN_STRAIGHT_ODDS <= odds <= MAIN_MAX_NEGATIVE_ODDS:
-            pass
-        elif (
-            PARLAY_ONLY_ALT_MIN_ODDS <= odds < MIN_STRAIGHT_ODDS
-            and probability >= PARLAY_ONLY_MIN_HIT_ESTIMATE
-            and (
-                projection.point_spread is None
-                or abs(projection.point_spread) < MAX_NON_BLOWOUT_SPREAD
-            )
-        ):
-            parlay_only = True
-        else:
-            continue
+        implied = abs(odds) / (abs(odds) + 100) if odds < 0 else 100 / (odds + 100)
+        edge = probability - implied
+        tier = _probability_tier(probability, edge)
         push_probability = _probability_push(line, projected_value, projection.standard_deviation)
         raw_unit_edge = calculate_raw_unit_edge(probability, odds, push_probability)
         selected = dict(offer)
@@ -716,9 +713,10 @@ def best_odds_offer(
             probability_over=probability,
             probability_push=push_probability,
             raw_unit_edge=raw_unit_edge,
-            parlay_only=parlay_only,
+            edge=edge,
+            parlay_only=False,
         )
-        candidates.append((cushion, raw_unit_edge, selected))
+        candidates.append((edge, probability, selected))
     if not candidates:
         return None
     return max(candidates, key=lambda item: (item[0], item[1]))[2]
@@ -735,11 +733,7 @@ def project_player_prop(
     min_minutes: float = MIN_SEASON_MINUTES,
     league_pace: float | None = None,
 ) -> PropProjection:
-    """Project and qualify one stat from normalized player/game/odds data.
-
-    The baseline is 45% season average plus 55% latest-five average. Missing
-    player stats, pace, defense, or home/away data is fail-closed.
-    """
+    """Project and qualify an offered prop from multi-horizon per-minute rates."""
     initial_line = _number(line, "line")
     season_rows = _history_rows(history)
     values_and_rows: list[tuple[Mapping[str, Any], float, float | None]] = []
@@ -768,9 +762,21 @@ def project_player_prop(
         recent_values = []
     season_average = mean(values) if values else None
     recent_average = mean(recent_values) if recent_values else None
+    def rate(rows: Sequence[Mapping[str, Any]]) -> float | None:
+        pairs = [
+            (_market_value(row.get("stats") or {}, market), _minutes_value(row))
+            for row in rows
+        ]
+        if not pairs or any(value is None or minutes is None or minutes <= 0 for value, minutes in pairs):
+            return None
+        return sum(value for value, _ in pairs) / sum(minutes for _, minutes in pairs)
+
+    season_rate = rate(season_rows)
+    l10_rate = rate(season_rows[-10:])
+    recent_rate = rate(recent_rows)
     baseline = (
-        SEASON_WEIGHT * season_average + RECENT_WEIGHT * recent_average
-        if season_average is not None and recent_average is not None
+        0.40 * season_rate + 0.35 * l10_rate + 0.25 * recent_rate
+        if season_rate is not None and l10_rate is not None and recent_rate is not None
         else None
     )
 
@@ -794,49 +800,37 @@ def project_player_prop(
         and len(season_minutes) >= MIN_SEASON_GAMES
         and season_pra is not None and season_pra >= MIN_SEASON_PRA
     )
+    last10_minutes = [_minutes_value(row) for row in season_rows[-10:]]
     projected_minutes = None
-    if season_mpg is not None:
-        if recent_minutes:
-            projected_minutes = (
-                SEASON_WEIGHT * season_mpg + RECENT_WEIGHT * mean(recent_minutes)
-            )
+    if season_mpg is not None and recent_rows and len(recent_minutes) == len(recent_rows) and all(
+        value is not None and value > 0 for value in last10_minutes
+    ):
+        projected_minutes = 0.5 * mean(recent_minutes) + 0.3 * mean(last10_minutes) + 0.2 * season_mpg
 
     pace_factor, home_factor, defense_factor, matchup_reasons = _matchup_factors(
         player, target, market, league_pace
     )
-    projection_value = None
-    if (
-        baseline is not None
-        and pace_factor is not None
-        and home_factor is not None
-        and defense_factor is not None
-    ):
-        projection_value = baseline * pace_factor * home_factor * defense_factor
     spread = _optional_number(target, "point_spread")
-    quarter_discount = (
-        _blowout_quarter_discount(spread) if _canonical_market(market) in BLOWOUT_MARKETS else 0.0
-    )
+    minutes_discount = max(0.0, abs(spread) - 10.0) * 0.25 if spread is not None else 0.0
     usage_minutes_boost = _out_usage_minutes_boost(player, target)
     direct_usage_spike = usage_minutes_boost > 0
-    injury_boost = (
-        min(
-            0.09,
-            (_out_costar_boost(player, target) if _canonical_market(market) in BLOWOUT_MARKETS else 0.0)
-            + (0.03 if direct_usage_spike else 0.0),
-        )
-    )
-    # Assume one quarter of expected minutes would otherwise be played in Q4.
-    minutes_factor = 1 - quarter_discount / 4
-    if projection_value is not None:
-        projection_value *= minutes_factor * (1 + injury_boost)
+    injury_boost = usage_minutes_boost * 0.02
     if projected_minutes is not None:
-        projected_minutes *= minutes_factor * (1 + usage_minutes_boost)
+        projected_minutes = max(0.0, projected_minutes + usage_minutes_boost - minutes_discount)
     deviation = stdev(values) if len(values) > 1 else 0.0
     status = _injury_status(player, target)
     game_status = target.get("game_status")
     locked = _game_locked(game_status)
     days_rest = _days_rest(season_rows, target)
     last_game_minutes = _minutes_value(season_rows[-1]) if season_rows else None
+    if projected_minutes is not None and days_rest == 0 and target.get("is_home") is False:
+        projected_minutes *= 0.97
+    projection_value = (
+        baseline * projected_minutes * (1 + injury_boost) * pace_factor * defense_factor
+        if baseline is not None and projected_minutes is not None
+        and pace_factor is not None and defense_factor is not None
+        else None
+    )
 
     reasons = list(matchup_reasons)
     if not values:
@@ -848,32 +842,14 @@ def project_player_prop(
         reasons.append("PLAYER_STATS_STALE")
     if season_mpg is None:
         reasons.append("MINUTES_UNAVAILABLE")
-    elif (
-        _canonical_market(market) != "threes"
-        and season_mpg < _number(min_minutes, "min_minutes")
-        and not isclose(
-            season_mpg,
-            _number(min_minutes, "min_minutes"),
-            rel_tol=1e-12,
-            abs_tol=1e-12,
-        )
-    ):
-        reasons.append("LOW_MINUTES")
-    if status in {"out", "doubtful"}:
+    if status in {"out", "ir", "doubtful"}:
         reasons.append("INJURY_OUT")
     if locked:
         reasons.append("GAME_LOCK")
-    if _canonical_market(market) in {"rebounds", "assists", "pra"}:
-        if not primary_star:
-            reasons.append("SEASON_ROLE_NOT_QUALIFIED")
-    elif _canonical_market(market) == "threes":
-        if three_attempts is None or three_percentage is None:
-            reasons.append("THREE_POINT_PROFILE_UNAVAILABLE")
-        elif (
-            three_attempts < SHOOTER_MIN_ATTEMPTS_PER_GAME
-            or three_percentage < SHOOTER_MIN_THREE_POINT_PERCENTAGE
-        ):
-            reasons.append("NOT_QUALIFIED_VOLUME_SHOOTER")
+    if baseline is None or projected_minutes is None:
+        reasons.append("RATE_OR_MINUTES_UNAVAILABLE")
+    if len(values) < 2:
+        reasons.append("VARIANCE_UNAVAILABLE")
 
     stat_limits = _stat_thresholds(market)
     if stat_limits is None:
@@ -928,7 +904,7 @@ def project_player_prop(
         season_three_pa_per_game=three_attempts,
         season_three_pct=three_percentage,
         point_spread=spread,
-        blowout_quarter_discount=quarter_discount,
+        blowout_quarter_discount=0.0,
         injury_boost=injury_boost,
         direct_usage_spike=direct_usage_spike,
         usage_minutes_boost=usage_minutes_boost,
@@ -950,57 +926,27 @@ def project_player_prop(
     if projection_value is not None:
         projection_value = (
             _number(offer["projected_value"], "projected_value")
-            if offer else _adjust_b2b_projection(preliminary, hit_rate)
+            if offer else preliminary.projected_value
         )
         probability = _probability_over(values, selected_line, projection_value) if values else 0.0
     final_push = (
         _probability_push(selected_line, projection_value, deviation)
         if projection_value is not None else 0.0
     )
-    if stat_limits is not None and selected_line < stat_limits[0] and not isclose(
-        selected_line, stat_limits[0], rel_tol=1e-12, abs_tol=1e-12
-    ):
-        reasons.append("LINE_BELOW_MINIMUM")
     cushion = (
         projection_value - selected_line if projection_value is not None else None
     )
-    tier = str(offer["tier"]) if offer else None
+    tier = offer["tier"] if offer else None
     raw_unit_edge = (
         _number(offer["raw_unit_edge"], "raw_unit_edge") if offer else None
     )
-    if tier is None and cushion is not None and stat_limits is not None:
-        tier = _tier_for(market, cushion)
-    market_key = _canonical_market(market)
-    if l10_metrics is None:
-        reasons.append("L10_HISTORY_UNAVAILABLE")
-    elif (
-        hit_rate is None
-        or hit_rate < (0.60 if direct_usage_spike else 0.70)
-        or l10_margin is None
-        or l10_margin <= 0
-    ):
-        reasons.append(
-            "L10_HIT_RATE_BELOW_60_WITH_OUT_USAGE_SPIKE"
-            if direct_usage_spike
-            else "L10_HIT_RATE_BELOW_70_OR_MARGIN_NONPOSITIVE"
-        )
-    minute_floor = 22.0 if market_key == "threes" else 26.0
-    if market_key in {"pra", "points", "threes"} and (
-        projected_minutes is None or projected_minutes < minute_floor
-    ):
-        reasons.append("PROJECTED_MINUTES_BELOW_ROLE_FLOOR")
-    if (
-        spread is not None and abs(spread) >= 13.5
-        and cushion is not None and stat_limits is not None and cushion < stat_limits[1]
-    ):
-        reasons.append("BLOCKED_BLOWOUT_BENCH")
+    if offer is not None and tier is None:
+        reasons.append("EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD")
     eligible = (
         offer is not None
         and tier in {"TOP PRIORITY", "STRONG LEAN"}
         and not reasons
     )
-    if status == "questionable" and tier == "TOP PRIORITY":
-        tier = "STRONG LEAN"
     if not eligible and offer is not None and reasons:
         tier = None
     return PropProjection(
@@ -1020,7 +966,7 @@ def project_player_prop(
                 else 1.0 - probability - final_push
             ),
             "probability_push": _number(offer["probability_push"], "probability_push") if offer else final_push,
-            "edge": raw_unit_edge,
+            "edge": offer["edge"] if offer else None,
             "odds": _number(offer["odds"], "odds") if offer else None,
             "line_edge": cushion,
             "raw_unit_edge": raw_unit_edge,
@@ -1143,7 +1089,7 @@ def project_prop(
 def apply_guardrails(
     projection: PropProjection,
 ) -> GuardrailResult:
-    """Recheck fixed qualification guardrails without applying EV cutoffs."""
+    """Recheck availability and the projection's qualification."""
     reasons = list(projection.reasons)
     if projection.locked or _game_locked(projection.game_status):
         reasons.append("GAME_LOCK")
@@ -1151,29 +1097,8 @@ def apply_guardrails(
         reasons.append("PLAYER_STATS_UNAVAILABLE")
     if projection.season_minutes is None:
         reasons.append("MINUTES_UNAVAILABLE")
-    elif _canonical_market(projection.market) != "threes" and projection.season_minutes < MIN_SEASON_MINUTES and not isclose(
-        projection.season_minutes,
-        MIN_SEASON_MINUTES,
-        rel_tol=1e-12,
-        abs_tol=1e-12,
-    ):
-        reasons.append("LOW_MINUTES")
-    if projection.injury_status in {"out", "doubtful"}:
+    if _key(projection.injury_status) in {"out", "ir", "doubtful"}:
         reasons.append("INJURY_OUT")
-    if projection.l10_hit_rate is None or projection.l10_margin is None:
-        reasons.append("L10_HISTORY_UNAVAILABLE")
-    elif (
-        projection.l10_hit_rate < (0.60 if projection.direct_usage_spike else 0.70)
-        or projection.l10_margin <= 0
-    ):
-        reasons.append("L10_HIT_RATE_BELOW_REQUIRED_FLOOR")
-    market = _canonical_market(projection.market)
-    minute_floor = 22.0 if market == "threes" else 26.0
-    if market in {"pra", "points", "threes"} and (
-        projection.projected_minutes is None
-        or projection.projected_minutes < minute_floor
-    ):
-        reasons.append("PROJECTED_MINUTES_BELOW_ROLE_FLOOR")
     deduped = tuple(dict.fromkeys(reasons))
     return GuardrailResult(projection, projection.eligible and not deduped, deduped)
 
@@ -1237,14 +1162,9 @@ def _raw_edge(leg: Any) -> float:
 
 
 def _eligible_leg(leg: Any) -> bool:
-    market = _canonical_market(_value(leg, "market"))
     return (
         bool(_value(leg, "eligible", True))
-        and market != "points"
-        and (market != "threes" or (
-            (line := _optional_number(leg, "line")) is not None
-            and MIN_THREES_LINE <= line <= MAX_THREES_LINE
-        ))
+        and _key(_value(leg, "injury_status")) not in {"out", "ir", "doubtful"}
         and _value(leg, "side", "over") == "over"
         and not bool(_value(leg, "locked", False))
         and not _game_locked(_value(leg, "game_status"))
@@ -1263,40 +1183,14 @@ def _optional_number(leg: Any, key: str) -> float | None:
 
 
 def zero_overlap_eligible(leg: Any) -> bool:
-    """Apply ticket-wide hit, price and minutes guardrails."""
+    """Allow qualified plays with a valid offered price."""
     probability = _optional_number(leg, "probability_over")
-    minutes = _optional_number(leg, "projected_minutes")
-    line = _optional_number(leg, "line")
     odds = _optional_number(leg, "odds")
-    market = _canonical_market(_value(leg, "market"))
-    parlay_only = bool(_value(leg, "parlay_only", False))
-    spread = _optional_number(leg, "point_spread")
     return (
         _eligible_leg(leg)
-        and market != "points"
-        and probability is not None and MIN_HIT_ESTIMATE <= probability <= 1
-        and odds is not None
-        and (
-            (
-                parlay_only
-                and PARLAY_ONLY_ALT_MIN_ODDS <= odds < MIN_STRAIGHT_ODDS
-            )
-            or (
-                not parlay_only
-                and MIN_STRAIGHT_ODDS <= odds <= MAIN_MAX_NEGATIVE_ODDS
-            )
-        )
-        and (
-            not parlay_only
-            or (
-                probability >= PARLAY_ONLY_MIN_HIT_ESTIMATE
-                and (spread is None or abs(spread) < MAX_NON_BLOWOUT_SPREAD)
-            )
-        )
-        and minutes is not None
-        and _cushion(leg) > 0
-        and line is not None
-        and (market != "threes" or MIN_THREES_LINE <= line <= MAX_THREES_LINE)
+        and probability is not None and 0 <= probability <= 1
+        and odds is not None and odds != 0
+        and _optional_number(leg, "line") is not None
     )
 
 
@@ -1328,7 +1222,7 @@ def zero_overlap_rank(leg: Any) -> float:
 
 
 def _unavailable_for_core(leg: Any) -> bool:
-    return _key(_value(leg, "injury_status") or "available") in {"out", "doubtful", "questionable"}
+    return _key(_value(leg, "injury_status") or "available") in {"out", "ir", "doubtful", "questionable"}
 
 
 def _back_to_back(leg: Any) -> bool:
@@ -1356,30 +1250,8 @@ def _adjust_b2b_projection(projection: PropProjection, hit_rate: float | None) -
 
 
 def solid_core_eligible(leg: Any) -> bool:
-    """Ticket 1 gate: high-floor rested players and confirmed back-to-back alphas."""
-    mpg = _optional_number(leg, "season_minutes")
-    if mpg is None:
-        mpg = _optional_number(leg, "projected_minutes")
-    hit_rate = _optional_number(leg, "l10_hit_rate")
-    probability = _optional_number(leg, "probability_over")
-    rest = _optional_number(leg, "days_rest")
-    return (
-        zero_overlap_eligible(leg)
-        and _canonical_market(_value(leg, "market")) in CORE_MARKETS
-        and (
-            (
-                (_optional_number(leg, "season_three_pa_per_game") or 0) >= SHOOTER_MIN_ATTEMPTS_PER_GAME
-                and (_optional_number(leg, "season_three_pct") or 0) >= SHOOTER_MIN_THREE_POINT_PERCENTAGE
-            )
-            if _canonical_market(_value(leg, "market")) == "threes"
-            else bool(_value(leg, "primary_star", False))
-        )
-        and probability is not None and probability >= CORE_MIN_HIT_ESTIMATE
-        and not _unavailable_for_core(leg)
-        and mpg is not None and mpg >= CORE_MIN_MPG
-        and hit_rate is not None and CORE_MIN_L10_HIT_RATE <= hit_rate <= 1
-        and (rest is not None and rest >= CORE_MIN_REST_DAYS or _b2b_alpha(leg, hit_rate))
-    )
+    """Allow any qualified play as a ticket candidate."""
+    return zero_overlap_eligible(leg)
 
 
 def core_exclusion_reasons(leg: Any) -> tuple[str, ...]:
