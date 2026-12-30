@@ -55,18 +55,18 @@ class ReportingTests(unittest.TestCase):
         row = self._prediction(
             "game", "Player", "points", line=10,
             game_time="2026-12-20T19:00:00-05:00",
-            projection=12, probability_over=0.8, l10_hit_rate=0.8,
+            projection=12, probability_over=0.65, l10_hit_rate=0.8,
             usage_percentage=24, base_probability=0.75, matchup_delta=0.05, odds=-142.5,
         )
-        # 32 probability + 20 edge + 14.67 context + 7.5 price.
-        self.assertAlmostEqual(composite_score(row), 32 + 20 + 0.2 * (80 + 80 + 75) / 3 + 7.5)
-        scores = [composite_score(dict(row, odds=price)) for price in (-166, -165, -164, -143, -120, -119)]
-        self.assertEqual(scores[0], scores[1])
+        implied = 142.5 / 242.5
+        expected = 26 + 0.30 * (50 + 500 * (0.65 - implied))
+        expected += 0.15 * (80 + 80 + 75) / 3 + 0.15 * (77.5 / 120 * 100)
+        self.assertAlmostEqual(composite_score(row), expected)
+        scores = [composite_score(dict(row, odds=price)) for price in (-220, -200, -170, -120, 100, 200)]
+        self.assertEqual(scores, sorted(scores))
+        self.assertLess(scores[0], scores[1])
         self.assertLess(scores[1], scores[2])
-        self.assertLess(scores[2], scores[3])
-        self.assertLess(scores[3], scores[4])
-        self.assertEqual(scores[4], scores[5])
-        self.assertGreater(composite_score(dict(row, projection=13)), composite_score(row))
+        self.assertGreater(composite_score(dict(row, probability_over=0.70)), composite_score(row))
         self.assertGreater(composite_score(dict(row, l10_hit_rate=0.9)), composite_score(row))
         self.assertGreater(composite_score(dict(row, usage_percentage=27)), composite_score(row))
         self.assertGreater(composite_score(dict(row, matchup_delta=0.06)), composite_score(row))
@@ -101,7 +101,7 @@ class ReportingTests(unittest.TestCase):
         self.assertEqual(lean.count("| STRONG LEAN ("), 6)
         self.assertEqual(report.count("Top 0 / AAA"), 1)
         self.assertNotIn("Below", report)
-        self.assertNotIn("No Star", report)
+        self.assertIn("No Star", report)
         self.assertNotIn("Injured", report)
         self.assertNotIn("Unavailable", report)
         self.assertNotIn("Incomplete", report)
@@ -119,8 +119,10 @@ class ReportingTests(unittest.TestCase):
             boundary_report = generate_markdown_report(rows[18:24], generated_at=generated)
         self.assertIn("Boundary Top", boundary_report)
         self.assertIn("Boundary Lean", boundary_report)
-        self.assertNotIn("Below", boundary_report)
-        self.assertNotIn("No Star", boundary_report)
+        self.assertNotIn("Below Win", boundary_report)
+        self.assertIn("Below Top Score", boundary_report)
+        self.assertIn("Below Lean Score", boundary_report)
+        self.assertIn("No Star", boundary_report)
 
         edge = candidate("Rounding", 0.74999, 70)
         with patch("scripts.nba_reporting.composite_score", return_value=70):
@@ -139,6 +141,25 @@ class ReportingTests(unittest.TestCase):
         self.assertIn("Player / AAA", report)
         self.assertIn("85.0% | +10.0% | 95.0%", report)
         self.assertIn("/ -200", report)
+
+    def test_low_score_low_usage_and_pass_label_do_not_veto_playable_lines(self):
+        rows = [
+            self._prediction(
+                "game", name, "rebounds", line=5.5,
+                game_time="2026-12-20T19:00:00-05:00",
+                win_pct=win, odds=odds, primary_star=False, usage_percentage=10,
+                decision="PASS",
+            )
+            for name, win, odds in (("Top", 0.75, -220), ("Lean", 0.70, -170))
+        ]
+        with patch("scripts.nba_reporting.composite_score", return_value=10):
+            report = generate_markdown_report(
+                rows, generated_at=datetime.fromisoformat("2026-12-19T18:00:00-05:00")
+            )
+        self.assertIn("Top / AAA", report)
+        self.assertIn("Lean / AAA", report)
+        self.assertIn("TOP PRIORITY (10.0)", report)
+        self.assertIn("STRONG LEAN (10.0)", report)
 
     def test_full_audit_keeps_passes_and_redacts_provider_query(self):
         row = self._prediction(

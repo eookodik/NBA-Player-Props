@@ -213,6 +213,23 @@ class NbaDataTests(unittest.TestCase):
         offers = nba_data._normalize_odds_offers("event", payload)
         self.assertEqual({row["bookmaker"] for row in offers}, {"fanduel", "draftkings"})
 
+    def test_normalization_filters_main_and_alternate_prices_at_ingestion(self):
+        prices = [-7000, -2800, -500, -225, -221, -220, -219, -170, -110, 100, 200,
+                  None, 0, -99, 99, "nan", True]
+        payload = {"bookmakers": [{"key": "fanduel", "markets": [
+            {"key": market, "outcomes": [
+                {"name": "Over", "description": "Player", "point": 10.5, "price": price}
+                for price in prices
+            ]}
+            for market in ("player_points", "player_points_alternate")
+        ]}]}
+        offers = nba_data._normalize_odds_offers("event", payload)
+        for market in ("player_points", "player_points_alternate"):
+            self.assertEqual(
+                [offer["odds"] for offer in offers if offer["market"] == market],
+                [-220, -219, -170, -110, 100, 200],
+            )
+
     def test_non_list_successful_event_response_is_an_api_failure(self):
         base = {
             "source": "odds_api",

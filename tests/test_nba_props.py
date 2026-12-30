@@ -405,10 +405,37 @@ class PropsIntegrationTests(unittest.TestCase):
         row = evaluations[0]
         self.assertEqual(row["decision"], "PASS")
         self.assertEqual(row["block_code"], "EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD")
-        self.assertGreaterEqual(row["composite_score"], 75)
+        self.assertIsNotNone(row["composite_score"])
         report = nba_props.nba_reporting.generate_markdown_report(evaluations, generated_at=now)
         self.assertIn("Test Player / AAA", report)
         self.assertIn("/ -200", report)
+
+    def test_ingested_playable_main_and_alt_are_scored_without_price_veto(self):
+        now, _, data = slate_fixture()
+        payload = {
+            "commence_time": data["games"][0]["game_time"],
+            "bookmakers": [{"key": "fanduel", "markets": [
+                {"key": market, "outcomes": [
+                    {"name": "Over", "description": "Test Player", "point": 30.5, "price": price}
+                    for price in prices
+                ]}
+                for market, prices in (
+                    ("player_points_rebounds_assists", [-170, -225]),
+                    ("player_points_rebounds_assists_alternate", [-220, -500, -7000]),
+                )
+            ]}],
+        }
+        data["odds_offers"] = nba_props.nba_data._normalize_odds_offers(
+            "event", payload, game_id="game1",
+        )
+        evaluations = []
+        nba_props._project(data, now, evaluations=evaluations)
+        self.assertEqual([row["odds"] for row in evaluations], [-170, -220])
+        self.assertTrue(all(row["composite_score"] is not None for row in evaluations))
+        for row in evaluations:
+            report = nba_props.nba_reporting.generate_markdown_report([row], generated_at=now)
+            self.assertIn("Test Player / AAA", report)
+            self.assertIn(f"/ {row['odds']:+g}", report)
 
     def test_team_spread_and_verified_out_costar_reach_projection(self):
         now, _, data = slate_fixture()

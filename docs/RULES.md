@@ -2,7 +2,9 @@
 
 The pipeline uses offered FanDuel or DraftKings overs for Points, Rebounds,
 Assists, PRA and made threes. Odds requests are restricted to those two books.
-It never invents lines or prices. ESPN injuries are fetched live:
+Main and alternate outcomes are normalized into the candidate pool only at
+American odds of -220 or better (including positive prices). It never invents
+lines or prices. ESPN injuries are fetched live:
 Out, IR and Doubtful players are unavailable. A missing injury feed, required
 statistics, matchup input or price prevents a recommendation; started games
 are locked. Questionable players remain eligible but should be checked before
@@ -47,28 +49,27 @@ continuity correction and integer lines have a separate push probability.
 American odds are converted to implied probability; edge is win probability
 minus implied probability. The full audit and parlay engine retain their
 legacy PLAY/PASS, edge and price rules. These labels do not gate the straight
-slate: valid, available offers are independently ranked, including offers
+slate: playable, available offers are independently ranked, including offers
 outside the legacy price range. Unavailable inputs, locked games and
 Out/IR/Doubtful status still prevent selection.
 
 The straight slate uses a 0–100 composite, computed without rounding:
 
 * 40%: model win probability, on a 0–100 scale.
-* 25%: `clamp(50 + 150 * (projection - line) / line, 0, 100)`.
-* 20%: the mean of L10 hit rate (0–100), usage percentage scaled to 30%
+* 30%: `clamp(50 + 500 * (model win probability - implied probability), 0, 100)`.
+* 15%: the mean of L10 hit rate (0–100), usage percentage scaled to 30%
   (or projected minutes scaled to 36 if usage is unavailable), and
   `clamp(50 + 500 * matchup probability delta, 0, 100)`. Each is clamped
   to 0–100. Missing inputs contribute a neutral 50.
-* 15%: `clamp((American odds + 165) / 45 * 100, 0, 100)`, so -165
-  scores 0 and -120 or better scores 100. Prices outside this interval
-  remain eligible; price is not a veto.
+* 15%: `clamp((American odds + 220) / 120 * 100, 0, 100)`, so -220
+  scores 0 and -100 or better scores 100. Within the playable pool, price
+  is not a veto.
 
 Base% is the model probability before the pace and defense multipliers;
 Match% is the resulting signed probability-point change, and Win% is the
-adjusted probability. TOP PRIORITY requires Win% >= 75% and composite >= 75;
-STRONG LEAN requires 70% <= Win% < 75%, composite >= 68, and either usage
-of at least 24% or the existing primary-star classification (at least 15
-season games, 28 MPG, and 22 PRA). Thresholds use unrounded values.
+adjusted probability. TOP PRIORITY requires Win% >= 75%; STRONG LEAN
+requires 70% <= Win% < 75%. Composite scores rank offers within each
+tier, without score or usage cutoffs. Thresholds use unrounded values.
 Win% is displayed to one decimal place by truncation, so a displayed value
 cannot cross a tier boundary due to rounding.
 The normal model and zero-variance samples can produce overconfident estimates
