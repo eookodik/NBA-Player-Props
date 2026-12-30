@@ -13,7 +13,7 @@ import tempfile
 import unicodedata
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, time, timezone
-from itertools import combinations
+from math import erf, floor, isfinite, sqrt
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
@@ -283,7 +283,8 @@ def _normalise_prediction(record: Mapping[str, Any]) -> dict[str, Any]:
         "win_pct", "decision", "block_code", "reason", "projected_minutes",
         "season_minutes", "days_rest", "injury_status", "primary_star",
         "season_three_pa_per_game", "season_three_pct", "season_average", "is_alternate",
-        "best_offer",
+        "best_offer", "usage_percentage", "base_probability", "matchup_delta",
+        "pace_factor", "defense_factor", "composite_score",
     ):
         if field in record:
             row[field] = record[field]
@@ -367,7 +368,8 @@ def _numeric(value: Any) -> float | None:
     try:
         if value is None or _text(value) == "":
             return None
-        return float(str(value).replace(",", ""))
+        number = float(str(value).replace(",", ""))
+        return number if isfinite(number) else None
     except (TypeError, ValueError):
         return None
 
@@ -770,15 +772,6 @@ def _market_tag(row: Mapping[str, Any]) -> str:
     return "Alt" if alternate in (True, 1, "true", "True", "1") else "Main"
 
 
-def _pick(row: Mapping[str, Any]) -> str:
-    odds = _numeric(row.get("odds"))
-    price = f"{odds:+g}" if odds is not None else "Unavailable"
-    return (
-        f"{_display_market(row.get('market'))} {_text(row.get('side') or 'over').title()} "
-        f"{_display_value(row.get('line'))} ({_market_tag(row)}) / {price}"
-    )
-
-
 def _percentage(value: Any) -> str:
     number = _numeric(value)
     return f"{number:+.1%}" if number is not None else "Unavailable"
@@ -808,6 +801,85 @@ def _display_market(value: Any) -> str:
     return labels.get(market, market.replace("_", " ").title())
 
 
+def _probability(row: Mapping[str, Any]) -> float | None:
+    for field in ("win_pct", "probability_over", "probability"):
+        value = _numeric(row.get(field))
+        if value is not None:
+            return value
+    return None
+
+
+def _base_and_matchup(row: Mapping[str, Any]) -> tuple[float | None, float | None]:
+    base = _numeric(row.get("base_probability"))
+    delta = _numeric(row.get("matchup_delta"))
+    win = _probability(row)
+    if base is None:
+        projection = _numeric(row.get("projection", row.get("projected_value")))
+        line = _numeric(row.get("line"))
+        deviation = _numeric(row.get("standard_deviation"))
+        pace = _numeric(row.get("pace_factor"))
+        defense = _numeric(row.get("defense_factor"))
+        if projection is not None and line is not None and deviation is not None and pace and defense:
+            center = projection / (pace * defense)
+            boundary = floor(line) + 0.5
+            cdf = (0.0 if boundary < center else 1.0 if boundary > center else 0.5) if deviation <= 0 else (
+                0.5 * (1.0 + erf((boundary - center) / (deviation * sqrt(2.0))))
+            )
+            base = 1.0 - cdf
+    if delta is None and base is not None and win is not None:
+        delta = win - base
+    return base, delta
+
+
+def _clamp_score(value: float) -> float:
+    return max(0.0, min(100.0, value))
+
+
+def composite_score(row: Mapping[str, Any]) -> float | None:
+    """Score an offered over without changing the underlying projection."""
+    win = _probability(row)
+    projection = _numeric(row.get("projection", row.get("projected_value")))
+    line = _numeric(row.get("line"))
+    odds = _numeric(row.get("odds"))
+    if win is None or not 0 <= win <= 1 or projection is None or line is None or line <= 0 or odds in (None, 0):
+        return None
+    recent = _numeric(row.get("l10_hit_rate"))
+    usage = _numeric(row.get("usage_percentage"))
+    minutes = _numeric(row.get("projected_minutes"))
+    _, matchup = _base_and_matchup(row)
+    recent_score = _clamp_score(recent * 100) if recent is not None else 50.0
+    usage_score = _clamp_score(usage / 30 * 100) if usage is not None else (
+        _clamp_score(minutes / 36 * 100) if minutes is not None else 50.0
+    )
+    matchup_score = _clamp_score(50 + matchup * 500) if matchup is not None else 50.0
+    context_score = (recent_score + usage_score + matchup_score) / 3
+    edge_score = _clamp_score(50 + 150 * (projection - line) / line)
+    price_score = _clamp_score((odds + 165) / 45 * 100)
+    return 0.40 * win * 100 + 0.25 * edge_score + 0.20 * context_score + 0.15 * price_score
+
+
+def _selection_reason(row: Mapping[str, Any]) -> str:
+    recent = _numeric(row.get("l10_hit_rate"))
+    usage = _numeric(row.get("usage_percentage"))
+    _, matchup = _base_and_matchup(row)
+    role = (
+        "high-usage role" if usage is not None and usage >= 24
+        else "established star role" if _is_high_usage(row)
+        else "projected role"
+    )
+    form = "strong recent form" if recent is not None and recent >= 0.7 else "recent form considered"
+    context = "favorable matchup" if matchup is not None and matchup > 0 else "matchup adjustment"
+    reason = f"{form}, {role}, {context}"
+    if _key(row.get("injury_status")) == "questionable":
+        reason += "; verify active"
+    return reason[0].upper() + reason[1:]
+
+
+def _is_high_usage(row: Mapping[str, Any]) -> bool:
+    usage = _numeric(row.get("usage_percentage"))
+    return (usage is not None and usage >= 24) or _key(row.get("primary_star")) in {"true", "1", "yes"}
+
+
 def _safe_endpoint(value: Any) -> str:
     endpoint = _text(value)
     if not endpoint:
@@ -830,84 +902,6 @@ def _start_et(row: Mapping[str, Any]) -> str:
     if parsed is not None:
         return parsed.strftime("%-I:%M %p ET")
     return _text(row.get("start_et")) or "Time TBD"
-
-
-def _model_wl(
-    row: Mapping[str, Any], history: Sequence[Mapping[str, Any]]
-) -> str:
-    player = _key(row.get("player"))
-    market = _market_components(row.get("market"))
-    graded = [
-        item for item in history
-        if _key(item.get("player")) == player
-        and _market_components(item.get("market")) == market
-        and _text(item.get("result")).upper() in {"WIN", "LOSS"}
-    ]
-    wins = sum(_text(item.get("result")).upper() == "WIN" for item in graded)
-    losses = len(graded) - wins
-    return f"{wins}-{losses} ({wins / len(graded):.0%})" if graded else "New"
-
-
-def _prop_table(
-    rows: Sequence[Mapping[str, Any]],
-    history: Sequence[Mapping[str, Any]] = (),
-) -> list[str]:
-    lines = [
-        "| Start ET | Team | Matchup | Player | Pick / Odds | Proj | L10 | Model W-L | Edge | Win % | Tier | Reason |",
-        "|---|---|---|---|---|---:|---:|---|---:|---:|---|---|",
-    ]
-    for row in rows:
-        when = _start_et(row)
-        team = _TEAM_ABBREVIATIONS.get(_text(row.get("team")), _text(row.get("team")))
-        away = _TEAM_ABBREVIATIONS.get(_text(row.get("away_team")), _text(row.get("away_team")))
-        home = _TEAM_ABBREVIATIONS.get(_text(row.get("home_team")), _text(row.get("home_team")))
-        matchup = (
-            f"{_md(away)} @ {_md(home)}" if away and home
-            else _md(row.get("matchup")) or "—"
-        )
-        player = _md(row.get("player")) or "—"
-        prop = _display_market(row.get("market"))
-        side = _text(row.get("side"))
-        if side:
-            prop = f"{prop} {side.title()} {_display_value(row.get('line'))}"
-        probability = _numeric(row.get("probability_over") or row.get("probability"))
-        if probability is None:
-            probability = _numeric(row.get("win_pct"))
-        reason = _text(row.get("reason"))
-        if not reason and _key(row.get("injury_status")) == "questionable":
-            reason = "Questionable status; verify active before tip-off."
-        if not reason:
-            reason = "—"
-        lines.append(
-            "| "
-            + " | ".join(
-                (
-                    _md(when),
-                    _md(team) or "—",
-                    matchup,
-                    player,
-                    _md(_pick(row)),
-                    _display_value(row.get("projection")) or "—",
-                    _md(row.get("l10_hits")) or "—",
-                    _model_wl(row, history),
-                    _percentage(row.get("edge")),
-                    f"{probability:.1%}" if probability is not None else "—",
-                    _md(row.get("tier")) or "—",
-                    _md(reason),
-                )
-            )
-            + " |"
-        )
-    return lines
-
-
-def _best_line_rank(row: Mapping[str, Any]) -> tuple[float, float, float, float]:
-    return (
-        1.0 if _text(row.get("tier")).upper() == "TOP PRIORITY" else 0.0,
-        _numeric(row.get("edge")) or 0.0,
-        _numeric(row.get("win_pct") or row.get("probability_over")) or 0.0,
-        _numeric(row.get("l10_hit_rate")) or 0.0,
-    )
 
 
 def generate_full_audit_report(
@@ -1015,48 +1009,6 @@ def generate_full_audit_report(
     return "\n".join(lines) + "\n"
 
 
-def _parlay_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    lines = [
-        "| Start ET | Team | Matchup | Player | Pick | Odds |",
-        "|---|---|---|---|---|---:|",
-    ]
-    for row in rows:
-        away = _team_name(row.get("away_team"))
-        home = _team_name(row.get("home_team"))
-        matchup = f"{_md(away)} @ {_md(home)}" if away and home else _md(row.get("matchup")) or "—"
-        pick = _pick(row).rsplit(" / ", 1)[0]
-        lines.append(
-            "| " + " | ".join((
-                _start_et(row),
-                _md(row.get("team")) or "—",
-                matchup,
-                _md(row.get("player")) or "—",
-                _md(pick),
-                _md(row.get("odds")) or "—",
-            )) + " |"
-        )
-    return lines
-
-
-def _parlay_rows(parlays: Any) -> list[dict[str, Any]]:
-    if parlays is None:
-        return []
-    if isinstance(parlays, Mapping) and "tickets" in parlays:
-        parlays = parlays["tickets"]
-    if isinstance(parlays, Sequence) and not isinstance(parlays, (str, bytes)):
-        return [_object_mapping(item) for item in parlays if _object_mapping(item)]
-    return [_object_mapping(parlays)] if _object_mapping(parlays) else []
-
-
-def _parlay_leg_mapping(leg: Any) -> dict[str, Any]:
-    row = _object_mapping(leg)
-    if isinstance(row.get("projection"), Mapping):
-        merged = dict(row["projection"])
-        merged.update({key: value for key, value in row.items() if key != "projection"})
-        return _normalise_prediction(merged)
-    return _normalise_prediction(row)
-
-
 def _audit_report_rows(audit_rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Collapse high-volume ESPN fetches while retaining each live odds request."""
     espn: list[Mapping[str, Any]] = []
@@ -1115,278 +1067,84 @@ def generate_markdown_report(
     watchlist: Any = None,
     generated_at: datetime | None = None,
 ) -> str:
-    """Render the concise slate summary in Eastern Time."""
+    """Render the ranked, selective straight-play slate."""
     timestamp = generated_at or datetime.now(timezone.utc)
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=NEW_YORK)
-    all_rows = [_normalise_prediction(record) for record in _records(predictions)]
-    rows = [
-        row for row in all_rows
-        if not _is_started(row, timestamp) and not _is_unavailable(row)
-        and bool(_text(row.get("team")))
-        and (
-            bool(_text(row.get("matchup")))
-            or (bool(_text(row.get("home_team"))) and bool(_text(row.get("away_team"))))
-        )
-    ]
-    grading_rows = [
-        _normalise_prediction(record)
-        for record in _records(history if history is not None else predictions)
-    ]
-    graded = [
-        row for row in grading_rows
-        if _text(row.get("result")).upper() in {"WIN", "LOSS", "PUSH"}
-    ]
-    scorecard: dict[str, tuple[int, int]] = {}
-    for decision in ("PLAY", "PASS"):
-        decided = [
-            row for row in graded
-            if _text(row.get("decision")).upper() == decision
-            and _text(row.get("result")).upper() in {"WIN", "LOSS"}
-        ]
-        scorecard[decision] = (
-            sum(_text(row.get("result")).upper() == "WIN" for row in decided),
-            sum(_text(row.get("result")).upper() == "LOSS" for row in decided),
-        )
-    lines = [
-        "# NBA Player Props",
-        "",
-        f"_Generated {timestamp.astimezone(NEW_YORK).strftime('%b %-d, %Y %-I:%M %p ET')}_",
-        "",
-        "## PLAY vs. PASS Performance Scorecard",
-        "",
-        "| Decision | W-L |",
-        "|---|---:|",
-        f"| PLAY | {scorecard['PLAY'][0]}-{scorecard['PLAY'][1]} |",
-        f"| PASS | {scorecard['PASS'][0]}-{scorecard['PASS'][1]} |",
-        "",
-    ]
-    accepted: list[dict[str, Any]] = []
-    players_in_tickets: set[str] = set()
-    for ticket in _parlay_rows(parlays):
-        if ticket.get("accepted") is False:
-            continue
-        legs = ticket.get("legs", ticket.get("props", []))
-        if isinstance(legs, Sequence) and not isinstance(legs, (str, bytes)):
-            leg_rows = [_parlay_leg_mapping(leg) for leg in legs]
-            player_keys = [
-                {
-                    key for key in (
-                        "name:" + "".join(
-                            char for char in unicodedata.normalize(
-                                "NFKD", _key(row.get("player"))
-                            ) if char.isalnum()
-                        ),
-                        "id:" + _key(row.get("player_id")),
-                    ) if key.split(":", 1)[1]
-                }
-                for row in leg_rows
-            ]
-            teams = [_key(row.get("team")) for row in leg_rows]
-            combined_odds = _numeric(ticket.get("combined_odds"))
-            eligible = (
-                len(leg_rows) == len(legs)
-                and all(player_keys)
-                and all(
-                    not first & second
-                    for first, second in combinations(player_keys, 2)
-                )
-                and not any(set(keys) & players_in_tickets for keys in player_keys)
-                and all(
-                    not _is_started(row, timestamp) and not _is_unavailable(row)
-                    for row in leg_rows
-                )
-                and all(
-                    bool(_text(row.get("team")))
-                    and bool(_text(row.get("home_team")))
-                    and bool(_text(row.get("away_team")))
-                    for row in leg_rows
-                )
-                and 2 <= len(leg_rows) <= 3
-                and combined_odds is not None
-                and 160 <= combined_odds <= 420
-                and all(
-                    _text(row.get("decision")).upper() == "PLAY"
-                    and _numeric(row.get("line")) is not None
-                    and _numeric(row.get("odds")) not in {None, 0}
-                    and _key(row.get("injury_status")) not in {"out", "ir", "doubtful"}
-                    for row in leg_rows
-                )
-            )
-            eligible = eligible and all(
-                team == "" or teams.count(team) == 1 for team in set(teams)
-            )
-            eligible = eligible and ticket.get("name") == "Core Parlay Ring"
-            if eligible and not accepted:
-                ticket = dict(ticket)
-                ticket["legs"] = leg_rows
-                accepted.append(ticket)
-                players_in_tickets.update(
-                    key for keys in player_keys for key in keys
-                )
-    play_candidates = [
-        row for row in rows
-        if _text(row.get("decision")).upper() == "PLAY"
-        and _text(row.get("tier")).upper() in {"TOP PRIORITY", "STRONG LEAN"}
-        and _numeric(row.get("odds")) not in {None, 0}
-        and _numeric(row.get("line")) is not None
-    ]
-    individual_candidates = [
-        row for row in play_candidates
-        if _text(row.get("tier")).upper() == "TOP PRIORITY"
-        and (_numeric(row.get("odds")) or 0) >= -165
-        and not bool(row.get("parlay_only"))
-    ]
-    best_by_player: dict[str, dict[str, Any]] = {}
-    for row in individual_candidates:
-        player = _key(row.get("player"))
-        if player and (
-            player not in best_by_player
-            or _best_line_rank(row) > _best_line_rank(best_by_player[player])
-        ):
-            best_by_player[player] = row
-    individual_plays = sorted(best_by_player.values(), key=_prop_sort_key)
-
-    straight_plays = [
-        row for row in play_candidates
-        if _text(row.get("tier")).upper() == "TOP PRIORITY"
-        and (_numeric(row.get("odds")) or 0) >= -165
-        and not bool(row.get("parlay_only"))
-    ]
-    best_straight = max(
-        straight_plays,
-        key=lambda row: (
-            _numeric(row.get("win_pct") or row.get("probability_over")) or 0,
-            _numeric(row.get("l10_hit_rate")) or 0,
-            _prop_sort_key(row),
-        ),
-        default=None,
-    )
-    lines.extend(["## Best Straight Play of the Slate", ""])
-    lines.extend([
-        "| Start ET | Team | Matchup | Player | Pick / Odds | Proj | L10 | Win % | Reason |",
-        "|---|---|---|---|---|---:|---:|---:|---|",
-    ])
-    if best_straight:
-        row = best_straight
-        probability = _numeric(row.get("win_pct") or row.get("probability_over"))
-        pick = _pick(row)
-        cells = (
-            _start_et(row), _text(row.get("team")) or "—",
-            _text(row.get("matchup")) or "—", _text(row.get("player")) or "—",
-            pick, _display_value(row.get("projection")) or "—",
-            _text(row.get("l10_hits")) or "—",
-            f"{probability:.1%}" if probability is not None else "—",
-            _text(row.get("reason")) or "Highest conviction by win probability and L10 hit rate.",
-        )
-        lines.append("| " + " | ".join(_md(value) for value in cells) + " |")
-    else:
-        lines.append("")
-        lines.append("No qualifying straight play.")
-
-    lines.extend([
-        "",
-        "## Actionable Individual NBA Prop Plays",
-        "",
-        "_PLAY only · best valid-odds line per player · chronological by Start ET._",
-        "",
-    ])
-    if individual_plays:
-        lines.extend(_prop_table(individual_plays, grading_rows))
-    else:
-        lines.append("No TOP PRIORITY straight plays qualify on today's slate.")
-    lines.append("")
-
-    if watchlist is None:
-        static_watchlist = {
-            ("jamal murray", ("threes",)),
-            ("duncan robinson", ("threes",)),
-            ("cooper flagg", ("points", "rebounds", "assists")),
-            ("lamelo ball", ("points", "rebounds", "assists")),
-            ("austin reaves", ("points", "rebounds", "assists")),
-            ("jayson tatum", ("points", "rebounds", "assists")),
-            ("jayson tatum", ("threes",)),
-        }
-        watchlist_rows = [
-            row for row in rows
-            if (_key(row.get("player")), _market_components(row.get("market"))) in static_watchlist
-        ]
-    else:
-        watchlist_rows = [_normalise_prediction(record) for record in _records(watchlist)]
-    watchlist_rows = [
-        row for row in watchlist_rows
+    candidates: list[tuple[float, float, dict[str, Any]]] = []
+    for record in _records(predictions):
+        row = _normalise_prediction(record)
+        win = _probability(row)
+        score = composite_score(row)
+        block = _text(row.get("block_code"))
+        reasons = record.get("reasons") or ()
+        if isinstance(reasons, str):
+            reasons = (reasons,)
         if (
-            _key(row.get("player")) in WATCHLIST_TEAMS
-            and _text(row.get("team")).upper() == WATCHLIST_TEAMS[_key(row.get("player"))]
-            and _text(row.get("decision")).upper() in {"PLAY", "PASS"}
-            and not bool(row.get("is_alternate"))
-            and _text(row.get("bookmaker")).casefold() in {"fanduel", "draftkings"}
-            and (_numeric(row.get("odds")) is not None)
-            and (_numeric(row.get("odds")) != 0)
-            and -165 <= (_numeric(row.get("odds")) or 0) <= 140
-            and _numeric(row.get("line")) is not None
-            and not _is_started(row, timestamp)
-        )
-    ]
-    closest_watchlist: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for row in watchlist_rows:
-        key = (
-            _key(row.get("game_id")),
-            _key(row.get("player")),
-            "_".join(_market_components(row.get("market"))),
-        )
-        current = closest_watchlist.get(key)
-        if current is None or abs((_numeric(row.get("odds")) or 0) + 110) < abs(
-            (_numeric(current.get("odds")) or 0) + 110
+            _is_started(row, timestamp) or _is_unavailable(row)
+            or not _text(row.get("player")) or not _text(row.get("team"))
+            or not _text(row.get("matchup"))
+            or _key(row.get("side") or "over") != "over"
+            or _key(row.get("injury_status")) in {"out", "ir", "doubtful"}
+            or (block and block not in {"EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD", "QUESTIONABLE_STATUS"})
+            or any(reason != "EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD" for reason in reasons)
+            or (not block and _text(row.get("decision")).upper() != "PLAY")
+            or win is None or win < 0.70 or score is None
         ):
-            closest_watchlist[key] = row
-    watchlist_rows = list(closest_watchlist.values())
-    lines.extend(["## Key Player & Market Watchlist", ""])
-    lines.extend([
-        "| Start ET | Team | Matchup | Player | Main Line / Odds | Book | Proj | L10 | Season Avg | Edge | Win % | Decision / Reason |",
-        "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---|",
-    ])
-    for row in sorted(watchlist_rows, key=_prop_sort_key):
-        probability = _numeric(row.get("win_pct") or row.get("probability_over"))
-        pick = _pick(row) if _numeric(row.get("line")) is not None else f"{_display_market(row.get('market'))}: Not offered"
-        bookmaker = {
-            "fanduel": "FanDuel",
-            "draftkings": "DraftKings",
-        }[_text(row.get("bookmaker")).casefold()]
-        lines.append("| " + " | ".join(_md(value) for value in (
-            _start_et(row), _text(row.get("team")) or "Unavailable",
-            _text(row.get("matchup")) or "Unavailable", _text(row.get("player")) or "Unavailable",
-            pick, bookmaker,
-            _display_value(row.get("projection")) or "Unavailable",
-            _text(row.get("l10_hits")) or "Unavailable",
-            _display_value(row.get("season_average")) or "Unavailable",
-            _percentage(row.get("edge")),
-            f"{probability:.1%}" if probability is not None else "Unavailable",
-            f"{_text(row.get('decision')).upper()}: {_text(row.get('reason')) or 'No reason available'}",
-        )) + " |")
-    if not watchlist_rows:
-        lines.extend(["", "No tracked players on this slate."])
+            continue
+        candidates.append((score, win, row))
+    candidates.sort(key=lambda item: (-item[0], -item[1], _key(item[2].get("player")), _key(item[2].get("market"))))
+    top: list[tuple[float, float, dict[str, Any]]] = []
+    lean: list[tuple[float, float, dict[str, Any]]] = []
+    used_players: set[str] = set()
+    for selections, limit, qualifying in (
+        (top, 8, lambda win, score, row: win >= 0.75 and score >= 75),
+        (lean, 6, lambda win, score, row: 0.70 <= win < 0.75 and score >= 68 and _is_high_usage(row)),
+    ):
+        for score, win, row in candidates:
+            identity = "".join(
+                char for char in unicodedata.normalize("NFKD", _key(row.get("player")))
+                if char.isalnum()
+            )
+            if identity in used_players or not qualifying(win, score, row):
+                continue
+            selections.append((score, win, row))
+            used_players.add(identity)
+            if len(selections) == limit:
+                break
 
-    lines.extend(["", "## Zero-Overlap Parlay Tickets", "", "### Core Parlay Ring ($5.00)", ""])
-    if not accepted:
-        lines.extend(_parlay_table([]))
+    lines = [
+        "# NBA Player Props", "",
+        f"_Generated {timestamp.astimezone(NEW_YORK).strftime('%b %-d, %Y %-I:%M %p ET')}_",
+    ]
+    for title, label, selections in (
+        ("TOP PRIORITY Props (75.0%+ Win %)", "TOP PRIORITY", top),
+        ("STRONG LEAN Props (70.0%–74.9% Win % — Selective)", "STRONG LEAN", lean),
+    ):
         lines.extend([
-            "",
-            "Unavailable: fewer than 2 qualifying unique players or no 2–3-leg "
-            "combination falls within +160 to +420.",
-            "",
+            "", f"## {title}", "",
+            "| Time | Player / Team | Market | Proj | Line / Odds | Base% | Match% | Win% | Decision | Reason |",
+            "|---|---|---|---:|---|---:|---:|---:|---|---|",
         ])
-    else:
-        ticket = accepted[0]
-        legs = sorted(ticket["legs"], key=_prop_sort_key)
-        combined = _numeric(ticket.get("combined_odds"))
-        lines.extend([
-            f"Combined odds: {'+' if combined and combined > 0 else ''}{combined:.0f}",
-            "",
-        ])
-        lines.extend(_parlay_table(legs))
-        lines.append("")
-    return "\n".join(lines)
+        for score, win, row in selections:
+            base, delta = _base_and_matchup(row)
+            odds = _numeric(row.get("odds"))
+            cells = (
+                _start_et(row),
+                f"{_text(row.get('player'))} / {_text(row.get('team'))}",
+                _display_market(row.get("market")),
+                _display_value(row.get("projection")),
+                f"{_text(row.get('side') or 'over').title()} {_display_value(row.get('line'))} ({_market_tag(row)}) / {odds:+g}",
+                f"{base:.1%}" if base is not None else "—",
+                f"{delta:+.1%}" if delta is not None else "—",
+                f"{floor(win * 1000) / 10:.1f}%",
+                f"{label} ({score:.1f})",
+                _selection_reason(row),
+            )
+            lines.append("| " + " | ".join(_md(cell) for cell in cells) + " |")
+        if not selections:
+            lines.extend(["", "No qualifying props."])
+    return "\n".join(lines) + "\n"
 
 
 def write_markdown_report(

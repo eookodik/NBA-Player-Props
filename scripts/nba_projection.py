@@ -118,6 +118,9 @@ class PropProjection:
     parlay_only: bool = False
     blowout_quarter_discount: float = 0.0
     injury_boost: float = 0.0
+    usage_percentage: float | None = None
+    base_probability: float | None = None
+    matchup_delta: float | None = None
 
     @property
     def cushion(self) -> float | None:
@@ -644,6 +647,7 @@ def best_odds_offer(
     offers: Iterable[Mapping[str, Any]],
     *,
     history_rows: Sequence[Mapping[str, Any]] = (),
+    evaluate_unrestricted: bool = False,
 ) -> dict[str, Any] | None:
     """Choose a supported-book over with the largest probability edge."""
     if _stat_thresholds(projection.market) is None or projection.projected_value is None:
@@ -691,9 +695,10 @@ def best_odds_offer(
         if odds == 0:
             continue
         is_alternate = _offer_is_alternate(offer)
-        if odds < STRAIGHT_MAX_NEGATIVE_ODDS and (
+        outside_legacy_prices = odds < STRAIGHT_MAX_NEGATIVE_ODDS and (
             not is_alternate or odds < PARLAY_ONLY_ALT_MIN_ODDS
-        ):
+        )
+        if outside_legacy_prices and not evaluate_unrestricted:
             continue
         projected_value = projection.projected_value
         cushion = projected_value - line
@@ -709,6 +714,8 @@ def best_odds_offer(
         tier = _probability_tier(probability, edge)
         if parlay_only:
             tier = "PARLAY_ONLY" if probability >= PARLAY_ONLY_MIN_HIT_ESTIMATE else None
+        if outside_legacy_prices:
+            tier = None
         push_probability = _probability_push(line, projected_value, projection.standard_deviation)
         raw_unit_edge = calculate_raw_unit_edge(probability, odds, push_probability)
         selected = dict(offer)
@@ -742,6 +749,7 @@ def project_player_prop(
     odds_offers: Iterable[Mapping[str, Any]] = (),
     min_minutes: float = MIN_SEASON_MINUTES,
     league_pace: float | None = None,
+    evaluate_unrestricted: bool = False,
 ) -> PropProjection:
     """Project and qualify an offered prop from multi-horizon per-minute rates."""
     initial_line = _number(line, "line")
@@ -965,8 +973,12 @@ def project_player_prop(
         opponent_days_rest=opponent_days_rest,
         rest_tag=rest_tag,
         last_game_minutes=last_game_minutes,
+        usage_percentage=_usage_percentage(player),
     )
-    offer = best_odds_offer(preliminary, odds_offers, history_rows=season_rows) if projection_value is not None else None
+    offer = best_odds_offer(
+        preliminary, odds_offers, history_rows=season_rows,
+        evaluate_unrestricted=evaluate_unrestricted,
+    ) if projection_value is not None else None
     if offer is None:
         reasons.append("ODDS_UNAVAILABLE")
 
@@ -988,6 +1000,12 @@ def project_player_prop(
     cushion = (
         projection_value - selected_line if projection_value is not None else None
     )
+    matchup_factor = pace_factor * defense_factor if pace_factor is not None and defense_factor is not None else None
+    base_probability = (
+        _probability_over(values, selected_line, projection_value / matchup_factor)
+        if projection_value is not None and matchup_factor and values else None
+    )
+    final_probability = _number(offer["probability_over"], "probability_over") if offer else probability
     tier = offer["tier"] if offer else None
     raw_unit_edge = (
         _number(offer["raw_unit_edge"], "raw_unit_edge") if offer else None
@@ -1031,6 +1049,8 @@ def project_player_prop(
             "l10_hits": l10_hits,
             "l10_margin": l10_margin,
             "parlay_only": bool(offer and offer.get("parlay_only")),
+            "base_probability": base_probability,
+            "matchup_delta": final_probability - base_probability if base_probability is not None else None,
         }
     )
 

@@ -305,9 +305,8 @@ class PropsIntegrationTests(unittest.TestCase):
             picks, parlays=tickets, generated_at=now
         )
         self.assertIn("Player 13", report)
-        self.assertIn("Core Parlay Ring ($5.00)", report)
-        self.assertNotIn("6-Leg Lotto", report)
-        self.assertIn("| Start ET | Team | Matchup | Player | Pick / Odds | Proj | L10 | Model W-L | Edge | Win % | Tier | Reason |", report)
+        self.assertEqual(report.count("| TOP PRIORITY ("), 8)
+        self.assertIn("| Time | Player / Team | Market | Proj | Line / Odds | Base% | Match% | Win% | Decision | Reason |", report)
 
     def test_boxscore_rows_do_not_duplicate_season_history(self):
         now, _, data = slate_fixture()
@@ -365,15 +364,9 @@ class PropsIntegrationTests(unittest.TestCase):
         report = nba_props.nba_reporting.generate_markdown_report(
             picks, parlays=tickets, generated_at=now,
         )
-        ring = report.split("## Zero-Overlap Parlay Tickets")[1]
-        individual = report.split("## Actionable Individual NBA Prop Plays")[1].split(
-            "## Key Player & Market Watchlist"
-        )[0]
-        self.assertIn("| AAA | BBB @ AAA | Test Player |", individual)
-        self.assertIn("| CCC | BBB @ CCC | Other Starter |", individual)
-        self.assertIn("| AAA | BBB @ AAA | Test Player |", ring)
-        self.assertIn("| CCC | BBB @ CCC | Other Starter |", ring)
-        self.assertIn("| CCC | BBB @ CCC | Other Starter |", individual)
+        self.assertEqual(len(tickets), 1)
+        self.assertEqual({leg["player"] for leg in tickets[0].legs}, {"Test Player", "Other Starter"})
+        self.assertIn("Other Starter / CCC", report)
 
     def test_low_minutes_star_is_not_excluded(self):
         now, _, data = slate_fixture()
@@ -401,6 +394,21 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertEqual(len(picks), 1)
         self.assertTrue(picks[0]["parlay_only"])
         self.assertEqual(picks[0]["tier"], "PARLAY_ONLY")
+
+    def test_expensive_main_offer_is_evaluated_for_composite_slate(self):
+        now, _, data = slate_fixture()
+        data["odds_offers"][0]["odds"] = -200
+        evaluations = []
+        picks = nba_props._project(data, now, evaluations=evaluations)
+        self.assertEqual(picks, [])
+        self.assertEqual(len(evaluations), 1)
+        row = evaluations[0]
+        self.assertEqual(row["decision"], "PASS")
+        self.assertEqual(row["block_code"], "EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD")
+        self.assertGreaterEqual(row["composite_score"], 75)
+        report = nba_props.nba_reporting.generate_markdown_report(evaluations, generated_at=now)
+        self.assertIn("Test Player / AAA", report)
+        self.assertIn("/ -200", report)
 
     def test_team_spread_and_verified_out_costar_reach_projection(self):
         now, _, data = slate_fixture()
