@@ -853,9 +853,10 @@ def composite_score(row: Mapping[str, Any]) -> float | None:
     )
     matchup_score = _clamp_score(50 + matchup * 500) if matchup is not None else 50.0
     context_score = (recent_score + usage_score + matchup_score) / 3
-    edge_score = _clamp_score(50 + 150 * (projection - line) / line)
-    price_score = _clamp_score((odds + 165) / 45 * 100)
-    return 0.40 * win * 100 + 0.25 * edge_score + 0.20 * context_score + 0.15 * price_score
+    implied = abs(odds) / (abs(odds) + 100) if odds < 0 else 100 / (odds + 100)
+    edge_score = _clamp_score(50 + 500 * (win - implied))
+    price_score = _clamp_score((odds + 220) / 120 * 100)
+    return 0.40 * win * 100 + 0.30 * edge_score + 0.15 * context_score + 0.15 * price_score
 
 
 def _selection_reason(row: Mapping[str, Any]) -> str:
@@ -1088,7 +1089,6 @@ def generate_markdown_report(
             or _key(row.get("injury_status")) in {"out", "ir", "doubtful"}
             or (block and block not in {"EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD", "QUESTIONABLE_STATUS"})
             or any(reason != "EDGE_OR_WIN_PROBABILITY_BELOW_THRESHOLD" for reason in reasons)
-            or (not block and _text(row.get("decision")).upper() != "PLAY")
             or win is None or win < 0.70 or score is None
         ):
             continue
@@ -1098,8 +1098,8 @@ def generate_markdown_report(
     lean: list[tuple[float, float, dict[str, Any]]] = []
     used_players: set[str] = set()
     for selections, limit, qualifying in (
-        (top, 8, lambda win, score, row: win >= 0.75 and score >= 75),
-        (lean, 6, lambda win, score, row: 0.70 <= win < 0.75 and score >= 68 and _is_high_usage(row)),
+        (top, 8, lambda win, score, row: win >= 0.75),
+        (lean, 6, lambda win, score, row: 0.70 <= win < 0.75),
     ):
         for score, win, row in candidates:
             identity = "".join(

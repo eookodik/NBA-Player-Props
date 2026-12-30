@@ -37,6 +37,7 @@ ESPN_BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 ODDS_API_BASE_URL = "https://api.the-odds-api.com/v4"
 ODDS_SPORT = "basketball_nba"
 ODDS_API_BOOKMAKERS = "fanduel,draftkings"
+MIN_PLAYABLE_ODDS = -220
 NEW_YORK = ZoneInfo("America/New_York")
 DEFAULT_PROP_MARKETS = (
     "player_points",
@@ -1936,6 +1937,17 @@ def _normalize_odds_offers(
                 continue
             for outcome in market.get("outcomes", []):
                 if not isinstance(outcome, Mapping):
+                    continue
+                price = outcome.get("price")
+                if isinstance(price, bool):
+                    continue
+                try:
+                    numeric_price = float(price)
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(numeric_price) or not (
+                    MIN_PLAYABLE_ODDS <= numeric_price <= -100 or numeric_price >= 100
+                ):
                     continue
                 offers.append(
                     {
