@@ -280,6 +280,7 @@ def _evaluation_record(
         is_alternate=nba_projection._offer_is_alternate(offer),
         status=game.get("status"),
     )
+    item["composite_score"] = nba_reporting.composite_score(item)
     return item
 
 
@@ -549,7 +550,8 @@ def _project(
         for offer in offers:
             try:
                 projection = nba_projection.project_player_prop(
-                    player, market, history, target, line=offer["line"], odds_offers=[offer]
+                    player, market, history, target, line=offer["line"], odds_offers=[offer],
+                    evaluate_unrestricted=True,
                 )
             except (ValueError, TypeError, KeyError) as exc:
                 invalid_code = f"INVALID_PROJECTION_INPUT:{type(exc).__name__}"

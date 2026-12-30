@@ -45,25 +45,47 @@ The model applies a normal distribution with historical sample standard
 deviation around the adjusted projection. Integer-valued outcomes use a
 continuity correction and integer lines have a separate push probability.
 American odds are converted to implied probability; edge is win probability
-minus implied probability. Straight bets require odds of -165 or better.
-Alternate lines priced worse than -165 and no worse than -275 can qualify only
-as PARLAY_ONLY. TOP PRIORITY requires at least 6 percentage points of edge and
-58% win probability. STRONG LEAN requires at least 3 points of edge and 55%
-win probability. Other lines are PASS. Thresholds use unrounded values.
-Historical hit rates and role are informational, not qualification gates. The
-normal model and zero-variance samples can produce overconfident estimates and
-are not guarantees.
+minus implied probability. The full audit and parlay engine retain their
+legacy PLAY/PASS, edge and price rules. These labels do not gate the straight
+slate: valid, available offers are independently ranked, including offers
+outside the legacy price range. Unavailable inputs, locked games and
+Out/IR/Doubtful status still prevent selection.
+
+The straight slate uses a 0–100 composite, computed without rounding:
+
+* 40%: model win probability, on a 0–100 scale.
+* 25%: `clamp(50 + 150 * (projection - line) / line, 0, 100)`.
+* 20%: the mean of L10 hit rate (0–100), usage percentage scaled to 30%
+  (or projected minutes scaled to 36 if usage is unavailable), and
+  `clamp(50 + 500 * matchup probability delta, 0, 100)`. Each is clamped
+  to 0–100. Missing inputs contribute a neutral 50.
+* 15%: `clamp((American odds + 165) / 45 * 100, 0, 100)`, so -165
+  scores 0 and -120 or better scores 100. Prices outside this interval
+  remain eligible; price is not a veto.
+
+Base% is the model probability before the pace and defense multipliers;
+Match% is the resulting signed probability-point change, and Win% is the
+adjusted probability. TOP PRIORITY requires Win% >= 75% and composite >= 75;
+STRONG LEAN requires 70% <= Win% < 75%, composite >= 68, and either usage
+of at least 24% or the existing primary-star classification (at least 15
+season games, 28 MPG, and 22 PRA). Thresholds use unrounded values.
+Win% is displayed to one decimal place by truncation, so a displayed value
+cannot cross a tier boundary due to rounding.
+The normal model and zero-variance samples can produce overconfident estimates
+and are not guarantees.
 
 ## Reports and grading
 
-The slate report lists only TOP PRIORITY straight plays, one best line per
-player, in tip-off order. Lower-tier and PARLAY_ONLY evaluations remain in the
-full audit and daily JSON. The watchlist includes a tracked player only when
+The slate report lists up to eight TOP PRIORITY and six STRONG LEAN straight
+plays, ranked by composite score, with at most one selection per player across
+both tables. TOP PRIORITY takes precedence. Other evaluations remain in the
+full audit and daily JSON. The separate JSON watchlist includes a tracked player only when
 their mapped current team is on the slate and a Main FanDuel/DraftKings line is
 offered between -165 and +140; it selects the price closest to -110.
 
-The Core Parlay Ring uses two or three eligible PLAYs, no repeated player or
+The legacy Core Parlay Ring engine uses two or three eligible PLAYs, no repeated player or
 team, and estimated combined odds from +160 to +420. Legs are chronological.
-Recommendations freeze after tip-off and final box scores grade both PLAY and
-PASS records. Combined odds are estimates, not a quoted parlay price. Verify
+Historical evaluations freeze after tip-off and final box scores grade both PLAY and
+PASS records. Composite-slate selections are not the legacy PLAY/PASS scorecard.
+Combined odds are estimates, not a quoted parlay price. Verify
 all prices, injury status and actual sportsbook availability before betting.
