@@ -1,27 +1,27 @@
 # NBA Player Props
 
-_Generated Dec 30, 2026 4:19 PM ET_
+_Generated Dec 31, 2026 12:38 PM ET_
 
 ## TOP PRIORITY Props (75.0%+ Win %)
 
 | Time | Player / Team | Market | Proj | Line / Odds | Base% | Match% | Win% | Decision | Reason |
 |---|---|---|---:|---|---:|---:|---:|---|---|
-| 9:00 PM ET | Landry Shamet / NY | Points + Rebounds + Assists | 18.11 | Over 13.5 (Main) / -106 | 68.8% | +6.9% | 75.7% | TOP PRIORITY (86.3) | Strong recent form, projected role, favorable matchup |
-| 9:00 PM ET | Ace Bailey / UTAH | Made Threes | 2.53 | Over 1.5 (Alt) / -159 | 70.9% | +9.1% | 80.0% | TOP PRIORITY (82.3) | Strong recent form, projected role, favorable matchup |
-| 9:00 PM ET | Mikal Bridges / NY | Assists | 4 | Over 2.5 (Main) / -168 | 75.0% | +5.1% | 80.1% | TOP PRIORITY (81.2) | Strong recent form, projected role, favorable matchup |
-| 8:00 PM ET | Tre Jones / CHI | Points | 12.99 | Over 9.5 (Alt) / -157 | 79.4% | -0.7% | 78.7% | TOP PRIORITY (79.5) | Strong recent form, projected role, matchup adjustment |
-| 9:00 PM ET | Karl-Anthony Towns / NY | Rebounds | 14.87 | Over 11.5 (Alt) / -195 | 73.5% | +9.2% | 82.6% | TOP PRIORITY (79.3) | Strong recent form, established star role, favorable matchup |
-| 9:00 PM ET | Lauri Markkanen / UTAH | Made Threes | 4.66 | Over 2.5 (Alt) / -212 | 76.1% | +8.5% | 84.6% | TOP PRIORITY (78.6) | Strong recent form, established star role, favorable matchup |
-| 8:00 PM ET | Derrick White / BOS | Points | 15.24 | Over 11.5 (Alt) / -203 | 75.5% | +2.0% | 77.5% | TOP PRIORITY (74.9) | Strong recent form, established star role, favorable matchup |
-| 9:00 PM ET | Cam Thomas / UTAH | Rebounds | 2.41 | Over 1.5 (Alt) / -178 | 75.6% | +0.1% | 75.7% | TOP PRIORITY (74.5) | Strong recent form, projected role, favorable matchup |
+| 9:00 PM ET | Miles Bridges / PHX | Made Threes | 2.62 | Over 1.5 (Main) / -146 | 70.2% | +10.9% | 81.1% | TOP PRIORITY (85.3) | Strong recent form, established star role, favorable matchup |
+| 4:00 PM ET | Donte DiVincenzo / MIN | Assists | 2.88 | Over 2.5 (Main) / -165 | 100.0% | +0.0% | 100.0% | TOP PRIORITY (85.0) | Recent form considered, projected role, matchup adjustment |
+| 1:00 PM ET | Carter Bryant / SA | Points | 9.37 | Over 5.5 (Main) / -104 | 77.0% | -1.3% | 75.6% | TOP PRIORITY (82.9) | Recent form considered, projected role, matchup adjustment |
+| 8:00 PM ET | Bennett Stirtz / OKC | Assists | 2.85 | Over 1.5 (Alt) / -122 | 73.6% | +2.6% | 76.2% | TOP PRIORITY (82.3) | Recent form considered, projected role, favorable matchup |
+| 1:00 PM ET | Tobias Harris / SA | Points + Rebounds + Assists | 18.68 | Over 15.5 (Alt) / -132 | 83.7% | -3.2% | 80.5% | TOP PRIORITY (80.7) | Recent form considered, projected role, matchup adjustment |
+| 3:00 PM ET | CJ McCollum / ATL | Points + Rebounds + Assists | 20.97 | Over 15.5 (Alt) / -158 | 75.2% | +3.1% | 78.2% | TOP PRIORITY (79.8) | Strong recent form, projected role, favorable matchup |
+| 6:00 PM ET | Egor Demin / BKN | Points | 11.99 | Over 7.5 (Alt) / -156 | 72.0% | +4.6% | 76.5% | TOP PRIORITY (79.1) | Strong recent form, projected role, favorable matchup |
+| 8:00 PM ET | Jake LaRavia / LAL | Made Threes | 1.15 | Over 0.5 (Alt) / -156 | 77.6% | +0.1% | 77.6% | TOP PRIORITY (79.1) | Strong recent form, projected role, favorable matchup |
 
 ## STRONG LEAN Props (70.0%–74.9% Win % — Selective)
 
 | Time | Player / Team | Market | Proj | Line / Odds | Base% | Match% | Win% | Decision | Reason |
 |---|---|---|---:|---|---:|---:|---:|---|---|
-| 10:00 PM ET | Brandin Podziemski / GS | Made Threes | 3.4 | Over 2.5 (Main) / +104 | 71.5% | +1.2% | 72.6% | STRONG LEAN (84.5) | Recent form considered, established star role, favorable matchup |
-| 8:00 PM ET | Baylor Scheierman / BOS | Rebounds | 5.4 | Over 3.5 (Main) / -118 | 72.8% | +1.3% | 74.0% | STRONG LEAN (82.6) | Strong recent form, projected role, favorable matchup |
-| 9:00 PM ET | Josh Hart / NY | Rebounds | 7.95 | Over 6.5 (Alt) / -160 | 62.7% | +8.3% | 71.0% | STRONG LEAN (77.9) | Strong recent form, projected role, favorable matchup |
-| 10:00 PM ET | Alperen Sengun / HOU | Points | 24.22 | Over 19.5 (Alt) / -174 | 70.8% | +3.2% | 73.9% | STRONG LEAN (76.8) | Strong recent form, established star role, favorable matchup |
-| 9:00 PM ET | Brice Sensabaugh / UTAH | Points | 11.15 | Over 6.5 (Alt) / -148 | 71.0% | +0.1% | 71.0% | STRONG LEAN (76.8) | Strong recent form, projected role, favorable matchup |
-| 7:30 PM ET | Trae Young / WSH | Assists | 9.28 | Over 7.5 (Alt) / -174 | 73.8% | -0.8% | 73.0% | STRONG LEAN (74.8) | Strong recent form, established star role, matchup adjustment |
+| 9:00 PM ET | Devin Booker / PHX | Made Threes | 3.49 | Over 2.5 (Main) / +104 | 60.1% | +13.8% | 73.8% | STRONG LEAN (87.4) | Recent form considered, established star role, favorable matchup |
+| 8:00 PM ET | Giannis Antetokounmpo / MIA | Made Threes | 1.02 | Over 0.5 (Alt) / -104 | 72.7% | +1.0% | 73.7% | STRONG LEAN (84.0) | Recent form considered, established star role, favorable matchup |
+| 8:00 PM ET | Jared McCain / OKC | Points | 21.19 | Over 17.5 (Main) / -122 | 64.8% | +6.3% | 71.1% | STRONG LEAN (82.1) | Recent form considered, projected role, favorable matchup |
+| 6:00 PM ET | Julius Randle / BKN | Rebounds | 8.06 | Over 6.5 (Main) / -137 | 64.0% | +7.8% | 71.8% | STRONG LEAN (81.7) | Strong recent form, established star role, favorable matchup |
+| 3:00 PM ET | Obi Toppin / IND | Made Threes | 2.36 | Over 1.5 (Main) / -115 | 73.6% | -1.5% | 72.1% | STRONG LEAN (80.4) | Strong recent form, projected role, matchup adjustment |
+| 3:00 PM ET | Onyeka Okongwu / ATL | Points | 18.43 | Over 14.5 (Alt) / -142 | 68.9% | +3.2% | 72.0% | STRONG LEAN (79.9) | Strong recent form, established star role, favorable matchup |
