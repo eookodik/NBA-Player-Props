@@ -5,6 +5,7 @@ from scripts.nba_projection import (
     STAT_THRESHOLDS,
     _tier_for,
     _probability_tier,
+    _blowout_quarter_discount,
     apply_guardrails,
     build_parlay_tickets,
     build_zero_overlap_tickets,
@@ -132,7 +133,7 @@ class ProjectionTests(unittest.TestCase):
         )
         self.assertEqual(result.l10_hits, "6/10")
         self.assertGreater(result.season_three_pct, 40)
-        self.assertAlmostEqual(result.projected_minutes, 22)
+        self.assertAlmostEqual(result.projected_minutes, 23 * (1 - _blowout_quarter_discount(14)))
         self.assertGreaterEqual(result.edge, 0.06)
         self.assertTrue(result.eligible)
 
@@ -143,11 +144,43 @@ class ProjectionTests(unittest.TestCase):
         for spread in (-13.49, -13.5, -16.5, -19.5, 10, 13.49, 13.5, 19.5):
             with self.subTest(spread=spread):
                 result = project_player_prop(player, "pra", rows, _target(point_spread=spread), line=20.5)
-                discount = max(0, abs(spread) - 10) * 0.25
-                self.assertAlmostEqual(result.projected_minutes, baseline.projected_minutes - discount)
-                self.assertAlmostEqual(result.projected_value, baseline.projected_value * (32 - discount) / 32)
+                factor = 1 - _blowout_quarter_discount(spread)
+                self.assertAlmostEqual(result.projected_minutes, baseline.projected_minutes * factor)
+                self.assertAlmostEqual(result.projected_value, baseline.projected_value * factor)
         threes = project_player_prop(player, "threes", rows, _target(point_spread=-20), line=2.5)
-        self.assertAlmostEqual(threes.projected_minutes, 29.5)
+        self.assertAlmostEqual(threes.projected_minutes, 32 * (1 - _blowout_quarter_discount(-20)))
+
+    def test_sparse_return_sample_shrinks_probability_and_preserves_pushes(self):
+        for line in (1.5, 2):
+            with self.subTest(line=line):
+                result = project_player_prop(
+                    _player(), "threes", _history([20, 20]), _target(),
+                    line=line, odds_offers=[_offer(line, market="player_threes")],
+                )
+                self.assertEqual(result.recent_games, 2)
+                self.assertAlmostEqual(result.sample_credibility, 1 / 3)
+                self.assertLessEqual(result.probability_over, 0.7)
+                self.assertAlmostEqual(result.probability_over + result.probability_under + result.probability_push, 1)
+                self.assertAlmostEqual(result.edge, result.probability_over - 135 / 235)
+                self.assertAlmostEqual(result.base_probability, result.probability_over)
+        full = project_player_prop(_player(), "points", _history([20] * 6), _target(), line=10.5)
+        self.assertEqual(full.sample_credibility, 1)
+        self.assertEqual(full.probability_over, 1)
+        rows = _history([20] * 15)
+        rows[-2]["game_date"] = "2026-03-01"
+        rows[-1]["game_date"] = "2026-03-03"
+        result = project_player_prop(_player(), "points", rows, _target(game_date="2026-03-05"), line=10.5)
+        self.assertEqual(result.recent_games, 2)
+        self.assertLessEqual(result.probability_over, 0.7)
+
+    def test_blowout_curve_has_no_jump_and_is_bounded_for_either_team(self):
+        discounts = [_blowout_quarter_discount(spread) for spread in (0, 4, 8.49, 8.5, 8.51, 12, 20, 100)]
+        self.assertEqual(discounts, sorted(discounts))
+        self.assertLess(discounts[4] - discounts[2], 0.001)
+        self.assertEqual(discounts[0], 0)
+        self.assertLessEqual(discounts[-1], 0.20)
+        for spread in (8.5, 20, 100):
+            self.assertEqual(_blowout_quarter_discount(spread), _blowout_quarter_discount(-spread))
 
     def test_whole_threes_line_accounts_for_pushes(self):
         rows = _history([25] * 15)

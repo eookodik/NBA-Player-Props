@@ -7,7 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from itertools import combinations
-from math import erf, floor, isclose, isfinite, prod, sqrt
+from math import erf, floor, isclose, isfinite, prod, sqrt, tanh
 from statistics import mean, stdev
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -121,6 +121,11 @@ class PropProjection:
     usage_percentage: float | None = None
     base_probability: float | None = None
     matchup_delta: float | None = None
+    l5_minutes: float | None = None
+    l10_minutes: float | None = None
+    l10_three_pa_per_game: float | None = None
+    recent_games: int = 0
+    sample_credibility: float = 1.0
 
     @property
     def cushion(self) -> float | None:
@@ -577,10 +582,27 @@ def _offer_is_alternate(offer: Mapping[str, Any]) -> bool:
 def _blowout_quarter_discount(spread: float | None) -> float:
     if spread is None:
         return 0.0
-    margin = abs(spread)
-    if margin < 13.5:
-        return 0.0
-    return min(0.14, 0.08 + 0.01 * (margin - 13.5))
+    floor_value = tanh(-8.5 / 6.0)
+    return 0.20 * (tanh((abs(spread) - 8.5) / 6.0) - floor_value) / (1 - floor_value)
+
+
+def _credible_probability(probability: float, push: float, credibility: float) -> float:
+    """Shrink sparse samples toward equal over/under chance, retaining pushes."""
+    return credibility * probability + (1 - credibility) * (1 - push) / 2
+
+
+def _recent_game_count(rows: Sequence[Mapping[str, Any]], target: Mapping[str, Any]) -> int:
+    reference = str(target.get("game_date") or (rows[-1].get("game_date") if rows else ""))[:10]
+    try:
+        day = date.fromisoformat(reference)
+        return sum(
+            0 <= (day - date.fromisoformat(str(row.get("game_date", ""))[:10])).days <= 30
+            and (_minutes_value(row) or 0) > 0
+            for row in rows[-L10_GAMES:]
+        )
+    except ValueError:
+        # Undated histories must not acquire recent-sample credibility.
+        return 0
 
 
 def _usage_percentage(player: Mapping[str, Any]) -> float | None:
@@ -708,6 +730,8 @@ def best_odds_offer(
             projected_value,
             projection.standard_deviation,
         )
+        push_probability = _probability_push(line, projected_value, projection.standard_deviation)
+        probability = _credible_probability(probability, push_probability, projection.sample_credibility)
         implied = abs(odds) / (abs(odds) + 100) if odds < 0 else 100 / (odds + 100)
         edge = probability - implied
         parlay_only = is_alternate and odds < STRAIGHT_MAX_NEGATIVE_ODDS
@@ -716,7 +740,6 @@ def best_odds_offer(
             tier = "PARLAY_ONLY" if probability >= PARLAY_ONLY_MIN_HIT_ESTIMATE else None
         if outside_legacy_prices:
             tier = None
-        push_probability = _probability_push(line, projected_value, projection.standard_deviation)
         raw_unit_edge = calculate_raw_unit_edge(probability, odds, push_probability)
         selected = dict(offer)
         selected.update(
@@ -813,6 +836,9 @@ def project_player_prop(
         else None
     )
     three_attempts, three_percentage = _three_point_profile(season_rows)
+    l10_three_attempts, _ = _three_point_profile(season_rows[-L10_GAMES:])
+    recent_games = _recent_game_count(season_rows, target)
+    sample_credibility = min(1.0, recent_games / 6.0)
     primary_star = (
         season_mpg is not None and season_mpg >= CORE_MIN_MPG
         and len(season_minutes) >= MIN_SEASON_GAMES
@@ -829,12 +855,12 @@ def project_player_prop(
         player, target, market, league_pace
     )
     spread = _optional_number(target, "point_spread")
-    minutes_discount = max(0.0, abs(spread) - 10.0) * 0.25 if spread is not None else 0.0
+    quarter_discount = _blowout_quarter_discount(spread)
     usage_minutes_boost = _out_usage_minutes_boost(player, target)
     direct_usage_spike = usage_minutes_boost > 0
     injury_boost = usage_minutes_boost * 0.02
     if projected_minutes is not None:
-        projected_minutes = max(0.0, projected_minutes + usage_minutes_boost - minutes_discount)
+        projected_minutes = max(0.0, projected_minutes + usage_minutes_boost) * (1 - quarter_discount)
     deviation = stdev(values) if len(values) > 1 else 0.0
     status = _injury_status(player, target)
     game_status = target.get("game_status")
@@ -961,8 +987,13 @@ def project_player_prop(
         season_pra=season_pra,
         season_three_pa_per_game=three_attempts,
         season_three_pct=three_percentage,
+        l10_three_pa_per_game=l10_three_attempts,
+        l5_minutes=mean(recent_minutes) if recent_minutes and len(recent_minutes) == len(recent_rows) else None,
+        l10_minutes=mean(last10_minutes) if last10_minutes and all(value is not None for value in last10_minutes) else None,
+        recent_games=recent_games,
+        sample_credibility=sample_credibility,
         point_spread=spread,
-        blowout_quarter_discount=0.0,
+        blowout_quarter_discount=quarter_discount,
         injury_boost=injury_boost,
         direct_usage_spike=direct_usage_spike,
         usage_minutes_boost=usage_minutes_boost,
@@ -997,6 +1028,8 @@ def project_player_prop(
         _probability_push(selected_line, projection_value, deviation)
         if projection_value is not None else 0.0
     )
+    if projection_value is not None:
+        probability = _credible_probability(probability, final_push, sample_credibility)
     cushion = (
         projection_value - selected_line if projection_value is not None else None
     )
@@ -1005,6 +1038,9 @@ def project_player_prop(
         _probability_over(values, selected_line, projection_value / matchup_factor)
         if projection_value is not None and matchup_factor and values else None
     )
+    if base_probability is not None:
+        base_push = _probability_push(selected_line, projection_value / matchup_factor, deviation)
+        base_probability = _credible_probability(base_probability, base_push, sample_credibility)
     final_probability = _number(offer["probability_over"], "probability_over") if offer else probability
     tier = offer["tier"] if offer else None
     raw_unit_edge = (
@@ -1086,7 +1122,7 @@ def _three_point_profile(
         attempts.append(attempts_value)
     total_attempts = sum(attempts)
     if total_attempts <= 0:
-        return None, None
+        return 0.0, None
     return total_attempts / len(rows), 100 * sum(makes) / total_attempts
 
 
