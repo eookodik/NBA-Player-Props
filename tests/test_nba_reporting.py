@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime
+from math import tanh
 from pathlib import Path
 from unittest.mock import patch
 
@@ -61,6 +62,7 @@ class ReportingTests(unittest.TestCase):
         implied = 142.5 / 242.5
         expected = 26 + 0.30 * (50 + 500 * (0.65 - implied))
         expected += 0.15 * (80 + 80 + 75) / 3 + 0.15 * (77.5 / 120 * 100)
+        expected *= 0.65 + 0.35 * (1 + tanh((34 - 22) / 8)) / 2
         self.assertAlmostEqual(composite_score(row), expected)
         scores = [composite_score(dict(row, odds=price)) for price in (-220, -200, -170, -120, 100, 200)]
         self.assertEqual(scores, sorted(scores))
@@ -111,7 +113,7 @@ class ReportingTests(unittest.TestCase):
         for line in report.splitlines():
             if "| TOP PRIORITY (" in line or "| STRONG LEAN (" in line:
                 self.assertEqual(len(line.split("|")), 12)
-                self.assertTrue(6 <= len(line.split("|")[-2].split()) <= 10)
+                self.assertLessEqual(len(line.split("|")[-2].strip()), 60)
                 self.assertNotIn("{", line)
         self.assertEqual(report.count("| Time | Player / Team |"), 2)
 
@@ -128,6 +130,52 @@ class ReportingTests(unittest.TestCase):
         with patch("scripts.nba_reporting.composite_score", return_value=70):
             report = generate_markdown_report([edge], generated_at=generated)
         self.assertIn("74.9% | STRONG LEAN", report)
+
+    def test_continuous_volume_role_sample_and_script_weighting(self):
+        row = self._prediction(
+            "game", "Shooter", "threes", line=2.5,
+            game_time="2026-12-20T19:00:00-05:00",
+            probability_over=0.85, season_three_pa_per_game=7.5,
+            l10_three_pa_per_game=7.5, l5_minutes=32, l10_minutes=32,
+            sample_credibility=1.0, point_spread=0,
+        )
+        for line, midpoint in ((2.5, 7.5), (1.5, 4.5)):
+            scores = [
+                composite_score(dict(row, line=line, season_three_pa_per_game=volume, l10_three_pa_per_game=volume))
+                for volume in (0, 2.1, midpoint - 0.001, midpoint, midpoint + 0.001, 10)
+            ]
+            self.assertEqual(scores, sorted(scores))
+            self.assertLess(scores[4] - scores[2], 0.1)
+        self.assertLess(composite_score(dict(row, l10_three_pa_per_game=2)), composite_score(row))
+        self.assertLess(composite_score(dict(row, l5_minutes=18, l10_minutes=18)), composite_score(row))
+        self.assertLess(composite_score(dict(row, l5_minutes=18)), composite_score(row))
+        self.assertGreater(composite_score(dict(row, l5_minutes=36)), composite_score(row))
+        self.assertLess(composite_score(dict(row, sample_credibility=0.4)), composite_score(row))
+        self.assertLess(composite_score(dict(row, point_spread=20)), composite_score(row))
+        self.assertTrue(0 <= composite_score(row) <= 100)
+
+    def test_both_tables_sort_by_et_tip_then_score_and_keep_columns(self):
+        rows = []
+        for tier, win in (("Top", 0.8), ("Lean", 0.72)):
+            for name, tip, score in (
+                ("Late", "2026-12-21T03:00:00Z", 99),
+                ("Early Low", "2026-12-21T00:00:00Z", 80),
+                ("Early High", "2026-12-20T19:00:00-05:00", 90),
+                ("Unknown", "", 95),
+            ):
+                rows.append(self._prediction(
+                    "game", f"{tier} {name}", "threes", line=2.5, game_time=tip,
+                    win_pct=win, composite_score=score, season_three_pa_per_game=8.4,
+                    point_spread=2, projected_minutes=34,
+                ))
+        with patch("scripts.nba_reporting.composite_score", side_effect=lambda row: row["composite_score"]):
+            report = generate_markdown_report(rows, generated_at=datetime.fromisoformat("2026-12-19T18:00:00-05:00"))
+        for tier, section in zip(("Top", "Lean"), report.split("## STRONG LEAN")):
+            self.assertLess(section.index(f"{tier} Early High"), section.index(f"{tier} Early Low"))
+            self.assertLess(section.index(f"{tier} Early Low"), section.index(f"{tier} Late"))
+            self.assertLess(section.index(f"{tier} Late"), section.index(f"{tier} Unknown"))
+        self.assertEqual(report.count("| Time | Player / Team | Market | Proj | Line / Odds | Base% | Match% | Win% | Decision | Reason |"), 2)
+        self.assertIn("8.4 3PA; 34m; close spread", report)
 
     def test_selects_legacy_pass_without_edge_or_price_veto(self):
         row = self._prediction(

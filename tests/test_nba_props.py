@@ -450,7 +450,7 @@ class PropsIntegrationTests(unittest.TestCase):
         result = nba_props._project(data, now)[0]
         self.assertAlmostEqual(result["usage_minutes_boost"], 3.5)
         self.assertAlmostEqual(result["injury_boost"], 0.07)
-        self.assertAlmostEqual(result["projected_minutes"], 32 + 3.5 - 4.5 * 0.25)
+        self.assertAlmostEqual(result["projected_minutes"], (32 + 3.5) * (1 - result["blowout_quarter_discount"]))
         self.assertAlmostEqual(result["projected_value"], original["projected_value"] * result["projected_minutes"] / 32 * 1.07)
         data["injury_statuses"][0]["status"] = "Doubtful"
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)

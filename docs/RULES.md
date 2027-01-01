@@ -20,7 +20,15 @@ usage adds 1.5 minutes plus 0.25 minutes per point above that threshold, up to
 beneficiary's per-minute production rate. These are opportunity heuristics,
 not observed on/off splits.
 
-Absolute spreads above 10 reduce minutes by 0.25 per additional point. Live
+Absolute spreads taper expected fourth-quarter participation with a smooth
+curve centered at 8.5 points: `d = 0.20 * (tanh((abs(spread)-8.5)/6)
+- tanh(-8.5/6)) / (1-tanh(-8.5/6))`. Expected minutes are multiplied by
+`1-d`, including any injury opportunity boost. The loss approaches 20% of
+full-game minutes (80% of a proportional fourth-quarter allocation), never
+introduces a threshold jump, and affects both teams. Reduced late-game
+production flows through the per-minute projection for every market,
+including points, rebounds and made threes. Missing spreads receive no
+invented adjustment and are labeled unavailable in the reason. Live
 schedule rest data applies a 1.2-minute reduction on Road B2B and 0.6 minute
 on Home B2B. The projection efficiency reduction is 4.5% for players at 33.5
 MPG or age 30+ and 2.5% for standard Road B2B players, or 2.5%/1.0% on Home
@@ -46,6 +54,15 @@ estimated possession-based pace are proxies.
 The model applies a normal distribution with historical sample standard
 deviation around the adjusted projection. Integer-valued outcomes use a
 continuity correction and integer lines have a separate push probability.
+Recent-sample credibility is `c = min(1, n/6)`, where `n` counts up to ten
+completed games with positive minutes in the preceding 30 calendar days.
+Undated histories receive zero credibility. Over probability becomes
+`c * raw_over + (1-c) * (1-push)/2`; Under is the remaining non-push
+probability. This is applied consistently to offer evaluation, Base%, Win%,
+edge and parlay inputs. Samples of six or more games are not shrunk. A
+two-game return sample cannot exceed 70% Over
+probability even with zero observed variance. This is a modeling heuristic,
+not an empirically calibrated guarantee.
 American odds are converted to implied probability; edge is win probability
 minus implied probability. The full audit and parlay engine retain their
 legacy PLAY/PASS, edge and price rules. These labels do not gate the straight
@@ -65,24 +82,49 @@ The straight slate uses a 0–100 composite, computed without rounding:
   scores 0 and -100 or better scores 100. Within the playable pool, price
   is not a veto.
 
+The resulting composite is multiplied by continuous volume, role, stability,
+credibility and script factors, with no binary eligibility cutoffs:
+
+* Made threes volume: blend 55% L10 and 45% season ESPN 3PA/G, then multiply
+  by `0.6 + 0.4 * (1+tanh((3PA/G-3*line)/3))/2`. Thus support around 7.5
+  attempts for a 2.5 line or 4.5 attempts for a 1.5 line transitions smoothly.
+  Available horizons are used; missing attempts are not inferred from makes.
+* Minutes: blend 60% L5 and 40% L10 MPG, then apply
+  `0.65 + 0.35 * (1+tanh((MPG-22)/8))/2`. If unavailable, use projected
+  minutes. A falling trend also multiplies by
+  `1/(1+max(0,L10-L5)/(L10+1))`.
+* Sample credibility: multiply by `c` above.
+* Late-game script: multiply by `1-d` above, in addition to the minutes
+  adjustment already reflected in the projection.
+
+These factors only discount the 0–100 composite. Missing legacy context
+does not create statistics or a new eligibility gate.
 Base% is the model probability before the pace and defense multipliers;
 Match% is the resulting signed probability-point change, and Win% is the
 adjusted probability. TOP PRIORITY requires Win% >= 75%; STRONG LEAN
-requires 70% <= Win% < 75%. Composite scores rank offers within each
-tier, without score or usage cutoffs. Thresholds use unrounded values.
+requires 70% <= Win% < 75%. Composite scores select offers within each
+tier, without score or usage cutoffs. Selected rows are displayed in ascending
+Eastern tip-off order, then descending unrounded composite score for ties;
+unknown times sort last. Thresholds use unrounded values.
 Win% is displayed to one decimal place by truncation, so a displayed value
 cannot cross a tier boundary due to rounding.
-The normal model and zero-variance samples can produce overconfident estimates
-and are not guarantees.
+The normal model can still produce overconfident estimates and is not a guarantee.
 
 ## Reports and grading
 
 The slate report lists up to eight TOP PRIORITY and six STRONG LEAN straight
-plays, ranked by composite score, with at most one selection per player across
+plays, selected by composite score and displayed chronologically, with at most one selection per player across
 both tables. TOP PRIORITY takes precedence. Other evaluations remain in the
 full audit and daily JSON. The separate JSON watchlist includes a tracked player only when
 their mapped current team is on the slate and a Main FanDuel/DraftKings line is
 offered between -165 and +140; it selects the price closest to -110.
+
+All ten existing table columns remain: Time, Player / Team, Market, Proj,
+Line / Odds, Base%, Match%, Win%, Decision and Reason. PRA and 3PM abbreviate
+wide market names; Reason is one compact semicolon-separated line of observed
+attempts, projected minutes, sample or spread context. Markdown is rendered by
+GitHub: horizontal scrolling on narrow viewports cannot be disabled with
+repository Markdown or inline CSS. No columns are hidden to evade this limit.
 
 The legacy Core Parlay Ring engine uses two or three eligible PLAYs, no repeated player or
 team, and estimated combined odds from +160 to +420. Legs are chronological.

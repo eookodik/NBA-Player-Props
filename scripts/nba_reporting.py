@@ -13,11 +13,16 @@ import tempfile
 import unicodedata
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, time, timezone
-from math import erf, floor, isfinite, sqrt
+from math import erf, floor, isfinite, sqrt, tanh
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
+
+if __package__:
+    from .nba_projection import _blowout_quarter_discount
+else:
+    from nba_projection import _blowout_quarter_discount
 
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -285,6 +290,8 @@ def _normalise_prediction(record: Mapping[str, Any]) -> dict[str, Any]:
         "season_three_pa_per_game", "season_three_pct", "season_average", "is_alternate",
         "best_offer", "usage_percentage", "base_probability", "matchup_delta",
         "pace_factor", "defense_factor", "composite_score",
+        "l5_minutes", "l10_minutes", "l10_three_pa_per_game",
+        "recent_games", "sample_credibility", "blowout_quarter_discount",
     ):
         if field in record:
             row[field] = record[field]
@@ -836,7 +843,7 @@ def _clamp_score(value: float) -> float:
 
 
 def composite_score(row: Mapping[str, Any]) -> float | None:
-    """Score an offered over without changing the underlying projection."""
+    """Continuously weight offered overs by attempt volume, role and script."""
     win = _probability(row)
     projection = _numeric(row.get("projection", row.get("projected_value")))
     line = _numeric(row.get("line"))
@@ -856,24 +863,52 @@ def composite_score(row: Mapping[str, Any]) -> float | None:
     implied = abs(odds) / (abs(odds) + 100) if odds < 0 else 100 / (odds + 100)
     edge_score = _clamp_score(50 + 500 * (win - implied))
     price_score = _clamp_score((odds + 220) / 120 * 100)
-    return 0.40 * win * 100 + 0.30 * edge_score + 0.15 * context_score + 0.15 * price_score
+    score = 0.40 * win * 100 + 0.30 * edge_score + 0.15 * context_score + 0.15 * price_score
+    l5 = _numeric(row.get("l5_minutes"))
+    l10 = _numeric(row.get("l10_minutes"))
+    role_minutes = (0.6 * l5 + 0.4 * l10) if l5 is not None and l10 is not None else minutes
+    role_factor = 0.65 + 0.35 * (1 + tanh((role_minutes - 22) / 8)) / 2 if role_minutes is not None else 1.0
+    trend_factor = 1 / (1 + max(0.0, l10 - l5) / (l10 + 1)) if l5 is not None and l10 is not None else 1.0
+    attempts = _attempt_volume(row)
+    volume_factor = (
+        0.6 + 0.4 * (1 + tanh((attempts - 3 * line) / 3)) / 2
+        if _display_market(row.get("market")) == "Made Threes" and attempts is not None else 1.0
+    )
+    credibility = _numeric(row.get("sample_credibility"))
+    script = _numeric(row.get("blowout_quarter_discount"))
+    if script is None:
+        script = _blowout_quarter_discount(_numeric(row.get("point_spread")))
+    return _clamp_score(score * role_factor * trend_factor * volume_factor
+                        * (credibility if credibility is not None else 1.0) * (1 - script))
+
+
+def _attempt_volume(row: Mapping[str, Any]) -> float | None:
+    season = _numeric(row.get("season_three_pa_per_game"))
+    recent = _numeric(row.get("l10_three_pa_per_game"))
+    return 0.55 * recent + 0.45 * season if recent is not None and season is not None else (
+        recent if recent is not None else season
+    )
 
 
 def _selection_reason(row: Mapping[str, Any]) -> str:
-    recent = _numeric(row.get("l10_hit_rate"))
-    usage = _numeric(row.get("usage_percentage"))
-    _, matchup = _base_and_matchup(row)
-    role = (
-        "high-usage role" if usage is not None and usage >= 24
-        else "established star role" if _is_high_usage(row)
-        else "projected role"
-    )
-    form = "strong recent form" if recent is not None and recent >= 0.7 else "recent form considered"
-    context = "favorable matchup" if matchup is not None and matchup > 0 else "matchup adjustment"
-    reason = f"{form}, {role}, {context}"
+    parts = []
+    attempts = _attempt_volume(row)
+    minutes = _numeric(row.get("projected_minutes"))
+    if _display_market(row.get("market")) == "Made Threes":
+        parts.append(f"{attempts:.1f} 3PA" if attempts is not None else "3PA unavailable")
+    if minutes is not None:
+        parts.append(f"{minutes:.0f}m" + (" bench" if minutes < 22 else ""))
+    count = _numeric(row.get("recent_games"))
+    spread = _numeric(row.get("point_spread"))
+    if count is not None and count < 6:
+        parts.append(f"{count:g} games")
+    else:
+        parts.append(f"spread {abs(spread):g}" if spread is not None and abs(spread) >= 8.5 else (
+            "close spread" if spread is not None else "spread N/A"
+        ))
     if _key(row.get("injury_status")) == "questionable":
-        reason += "; verify active"
-    return reason[0].upper() + reason[1:]
+        parts.append("verify active")
+    return "; ".join(parts)
 
 
 def _is_high_usage(row: Mapping[str, Any]) -> bool:
@@ -1112,6 +1147,10 @@ def generate_markdown_report(
             used_players.add(identity)
             if len(selections) == limit:
                 break
+        selections.sort(key=lambda item: (
+            _display_time(item[2])[0] or datetime.max.replace(tzinfo=NEW_YORK),
+            -item[0], _key(item[2].get("player")),
+        ))
 
     lines = [
         "# NBA Player Props", "",
@@ -1132,7 +1171,8 @@ def generate_markdown_report(
             cells = (
                 _start_et(row),
                 f"{_text(row.get('player'))} / {_text(row.get('team'))}",
-                _display_market(row.get("market")),
+                {"Points + Rebounds + Assists": "PRA", "Made Threes": "3PM"}.get(
+                    _display_market(row.get("market")), _display_market(row.get("market"))),
                 _display_value(row.get("projection")),
                 f"{_text(row.get('side') or 'over').title()} {_display_value(row.get('line'))} ({_market_tag(row)}) / {odds:+g}",
                 f"{base:.1%}" if base is not None else "—",
