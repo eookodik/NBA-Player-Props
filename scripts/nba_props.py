@@ -421,6 +421,10 @@ def _project(
         player for player in (data.get("player_history") or {}).values()
         if isinstance(player, Mapping) and str(player.get("player_id") or "") in out_ids
     ]
+    team_roster = [
+        player for player in (data.get("player_history") or {}).values()
+        if isinstance(player, Mapping) and str(player.get("player_id") or "") not in out_ids
+    ]
     for offer in data.get("odds_offers", []):
         game_id = str(offer.get("game_id") or "")
         market = MARKETS.get(str(offer.get("market") or ""))
@@ -539,6 +543,7 @@ def _project(
             "team_id": player["team_id"],
             "injury_statuses": data.get("injury_statuses"),
             "out_costars": out_costars,
+            "team_roster": team_roster,
             "league_pace": data.get("league_pace"),
             "point_spread": point_spread,
             "defensive_allowance": allowances.get(category) if isinstance(allowances, Mapping) else None,
@@ -603,7 +608,7 @@ def _project(
                     "Questionable status; verify active before tip-off."
                     if best.injury_status == "questionable"
                     else "Meets the projection probability and edge thresholds."
-                ),
+                ) + (f" {best.redistribution_tag}." if best.redistribution_tag else ""),
             )
             opponent = next((team for team in teams if str(team.get("team_id")) != str(player["team_id"])), {})
             item["opponent"] = opponent.get("abbreviation") or opponent.get("name")

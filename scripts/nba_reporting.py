@@ -908,6 +908,8 @@ def _selection_reason(row: Mapping[str, Any]) -> str:
         ))
     if _key(row.get("injury_status")) == "questionable":
         parts.append("verify active")
+    if tag := _text(row.get("redistribution_tag")):
+        parts.append(tag)
     return "; ".join(parts)
 
 
