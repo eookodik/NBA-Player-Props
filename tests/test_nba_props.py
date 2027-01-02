@@ -451,12 +451,35 @@ class PropsIntegrationTests(unittest.TestCase):
         self.assertAlmostEqual(result["usage_minutes_boost"], 3.5)
         self.assertAlmostEqual(result["injury_boost"], 0.07)
         self.assertAlmostEqual(result["projected_minutes"], (32 + 3.5) * (1 - result["blowout_quarter_discount"]))
-        self.assertAlmostEqual(result["projected_value"], original["projected_value"] * result["projected_minutes"] / 32 * 1.07)
+        self.assertAlmostEqual(result["projected_value"], original["projected_value"] * result["projected_minutes"] / 32 * 1.07 * 1.15)
+        self.assertAlmostEqual(result["redistribution_boost"], 0.15)
+        self.assertEqual(result["redistribution_tag"], "Teammate OUT (+15% usage)")
+        self.assertIn("Teammate OUT (+15% usage)", result["reason"])
         data["injury_statuses"][0]["status"] = "Doubtful"
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
         data["injury_statuses"][0]["status"] = "Out"
         teammate["season_history"] = []
         self.assertEqual(nba_props._project(data, now)[0]["injury_boost"], 0)
+
+    def test_redistribution_requires_confirmed_out_and_is_capped(self):
+        now, _, data = slate_fixture()
+        star = data["player_history"]["7"]
+        for index in (8, 9):
+            data["player_history"][str(index)] = {
+                **star, "player_id": str(index), "player": f"Star {index}",
+            }
+        data["injury_statuses"] = [{"player_id": "8", "team_id": "1", "status": "Questionable"}]
+        self.assertEqual(nba_props._project(data, now)[0]["redistribution_boost"], 0)
+        data["injury_statuses"] = [
+            {"player_id": "8", "team_id": "1", "status": "Out"},
+            {"player_id": "9", "team_id": "1", "status": "Out"},
+        ]
+        result = nba_props._project(data, now)[0]
+        self.assertAlmostEqual(result["redistribution_boost"], 0.18)
+        self.assertIn("(+18% usage)", result["redistribution_tag"])
+        for row in star["season_history"]:
+            row["minutes"] = 20
+        self.assertEqual(nba_props._project(data, now)[0]["redistribution_boost"], 0)
 
     def test_out_costar_boost_is_team_scoped_role_checked_and_capped(self):
         now, _, data = slate_fixture()

@@ -105,6 +105,8 @@ class PropProjection:
     l10_margin: float | None = None
     direct_usage_spike: bool = False
     usage_minutes_boost: float = 0.0
+    redistribution_boost: float = 0.0
+    redistribution_tag: str | None = None
     days_rest: int | None = None
     opponent_days_rest: int | None = None
     rest_tag: str | None = None
@@ -664,6 +666,96 @@ def _out_costar_boost(player: Mapping[str, Any], target: Mapping[str, Any]) -> f
     return min(0.09, 0.03 * count)
 
 
+REDISTRIBUTION_CAP = 0.18
+REDISTRIBUTION_MIN = 0.08
+REDISTRIBUTION_MAX = 0.15
+REDISTRIBUTION_MIN_MPG = 24.0
+REDISTRIBUTION_TOP_STARTERS = 3
+_REDISTRIBUTION_UNAVAILABLE = {"out", "ir", "doubtful"}
+
+
+def _season_profile(record: Mapping[str, Any]) -> dict[str, float]:
+    rows = _history_rows(record)
+    profile: dict[str, float] = {}
+    minutes = [m for row in rows if (m := _minutes_value(row)) is not None and m > 0]
+    if minutes:
+        profile["mpg"] = mean(minutes)
+    for key, market in (("ppg", "points"), ("apg", "assists"), ("rpg", "rebounds")):
+        values = [
+            v for row in rows
+            if isinstance(row.get("stats"), Mapping)
+            and (v := _market_value(row["stats"], market)) is not None
+        ]
+        if values:
+            profile[key] = mean(values)
+    usage = _usage_percentage(record)
+    if usage is not None:
+        profile["usage"] = usage
+    return profile
+
+
+def _smooth_bump(value: float, floor: float, span: float) -> float:
+    fraction = min(1.0, max(0.0, (value - floor) / span))
+    return REDISTRIBUTION_MIN + (REDISTRIBUTION_MAX - REDISTRIBUTION_MIN) * fraction
+
+
+def _star_out_redistribution(
+    player: Mapping[str, Any], market: str, target: Mapping[str, Any],
+    season_mpg: float | None,
+) -> tuple[float, str | None]:
+    """Usage/rebound bump for top active starters when primary teammates are confirmed OUT."""
+    canonical = _canonical_market(market)
+    if (
+        canonical not in {"points", "assists", "pra", "rebounds"}
+        or season_mpg is None or season_mpg < REDISTRIBUTION_MIN_MPG
+        or not player.get("team_id")
+    ):
+        return 0.0, None
+    team_id = str(player["team_id"])
+    me = str(player.get("player_id") or "")
+    usage_bumps: list[tuple[float, str]] = []
+    reb_bumps: list[tuple[float, str]] = []
+    for teammate in target.get("out_costars", ()):
+        if not isinstance(teammate, Mapping) or str(teammate.get("team_id")) != team_id:
+            continue
+        if str(teammate.get("player_id") or "") == me:
+            continue
+        profile = _season_profile(teammate)
+        name = str(teammate.get("player") or "").split()[-1:] or ["Teammate"]
+        ppg, rpg = profile.get("ppg", 0.0), profile.get("rpg", 0.0)
+        if ppg >= 20.0:
+            usage_bumps.append((_smooth_bump(ppg, 20.0, 10.0), name[0]))
+        if rpg >= 8.0:
+            reb_bumps.append((_smooth_bump(rpg, 8.0, 4.0), name[0]))
+    if not usage_bumps and not reb_bumps:
+        return 0.0, None
+
+    roster = []
+    for record in target.get("team_roster", ()):
+        if not isinstance(record, Mapping) or str(record.get("team_id")) != team_id:
+            continue
+        if _injury_status(record, target) in _REDISTRIBUTION_UNAVAILABLE:
+            continue
+        profile = _season_profile(record)
+        if profile.get("mpg", 0.0) >= REDISTRIBUTION_MIN_MPG:
+            roster.append((str(record.get("player_id") or ""), profile))
+    rank_key = "rpg" if canonical == "rebounds" else "ppg"
+    top = {
+        pid for pid, _ in sorted(
+            roster, key=lambda entry: entry[1].get(rank_key, 0.0), reverse=True
+        )[:REDISTRIBUTION_TOP_STARTERS]
+    }
+    if me not in top:
+        return 0.0, None
+    bumps = reb_bumps if canonical == "rebounds" else usage_bumps
+    if not bumps:
+        return 0.0, None
+    total = min(REDISTRIBUTION_CAP, sum(b for b, _ in bumps))
+    label = "reb" if canonical == "rebounds" else "usage"
+    names = ", ".join(dict.fromkeys(n for _, n in bumps))
+    return total, f"{names} OUT (+{total * 100:.0f}% {label})"
+
+
 def best_odds_offer(
     projection: PropProjection,
     offers: Iterable[Mapping[str, Any]],
@@ -859,6 +951,9 @@ def project_player_prop(
     usage_minutes_boost = _out_usage_minutes_boost(player, target)
     direct_usage_spike = usage_minutes_boost > 0
     injury_boost = usage_minutes_boost * 0.02
+    redistribution_boost, redistribution_tag = _star_out_redistribution(
+        player, market, target, season_mpg
+    )
     if projected_minutes is not None:
         projected_minutes = max(0.0, projected_minutes + usage_minutes_boost) * (1 - quarter_discount)
     deviation = stdev(values) if len(values) > 1 else 0.0
@@ -909,7 +1004,7 @@ def project_player_prop(
         )
         projected_minutes = max(0.0, projected_minutes - rest_minutes_discount)
     projection_value = (
-        baseline * projected_minutes * (1 + injury_boost) * pace_factor * defense_factor
+        baseline * projected_minutes * (1 + injury_boost) * (1 + redistribution_boost) * pace_factor * defense_factor
         * rest_factor * shooting_fatigue_factor
         if baseline is not None and projected_minutes is not None
         and pace_factor is not None and defense_factor is not None
@@ -997,6 +1092,8 @@ def project_player_prop(
         injury_boost=injury_boost,
         direct_usage_spike=direct_usage_spike,
         usage_minutes_boost=usage_minutes_boost,
+        redistribution_boost=redistribution_boost,
+        redistribution_tag=redistribution_tag,
         team_total_proxy=target.get("team_total_proxy"),
         opponent_total_proxy=target.get("opponent_total_proxy"),
         league_team_total=target.get("league_team_total"),
